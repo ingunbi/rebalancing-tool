@@ -1,0 +1,8 @@
+# 데모용 예시입니다. 비중은 0~1이며 합계가 1보다 작으면 차이를 현금으로 남깁니다.
+name: 데모 포트폴리오
+targets:
+  - {symbol: SPYM, weight: 0.50, exchange: AMEX}
+  - {symbol: IEF, weight: 0.30, exchange: NASD}
+  - {symbol: IAU, weight: 0.10, exchange: AMEX}
+settings:
+  cash_source: usd

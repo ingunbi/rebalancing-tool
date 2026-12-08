@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kis-rebalancer"
+version = "0.1.0"
+description = "브라우저와 CLI에서 실행하는 로컬 자산 리밸런싱 도구. 데모와 한국투자증권 Open API 연결을 지원합니다."
+requires-python = ">=3.10"
+dependencies = [
+    "requests>=2.31",
+    "PyYAML>=6.0",
+    "rich>=13.0",
+    "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+rebalance = "kis_rebalancer.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+kis_rebalancer = ["static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

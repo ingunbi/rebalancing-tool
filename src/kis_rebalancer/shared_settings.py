@@ -1,0 +1,80 @@
+"""Authenticated, versioned browser preferences; separate from executable plans."""
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+from .config import ConfigError
+from . import irp_plan
+
+MENU = 'balance.navigation-order.v1'
+KINDS = ['home', 'us', 'domestic', 'pension', 'irp', 'isa']
+DRAFT = re.compile(r'balance\.(domestic|pension|irp|isa)\.draft\.v1\.(?:(real|mock)\.[0-9*\-]{1,40}|demo\.데모 계좌)')
+
+
+class Conflict(ConfigError):
+    pass
+
+
+def validate(key, value):
+    if key == MENU:
+        if not isinstance(value, list) or len(value) != len(KINDS) or not all(isinstance(v,str) for v in value) or set(value) != set(KINDS):
+            raise ConfigError('메뉴 순서에는 모든 메뉴를 한 번씩 포함하세요.')
+        return value
+    if not isinstance(key, str) or not DRAFT.fullmatch(key):
+        raise ConfigError('지원하지 않는 설정 항목입니다.')
+    if not isinstance(value, dict):
+        raise ConfigError('비중 설정 형식을 확인하세요.')
+    targets, mode, cash, fee = irp_plan.validate(value)
+    buy_limit = irp_plan.buy_limit_from(value)
+    return {'targets':[{**t,'weight':str(t['weight'])} for t in targets],
+            'cash_mode':mode,'cash':str(cash),'fee_pct':str(fee*100),
+            **({'buy_limit': str(buy_limit)} if buy_limit is not None else {})}
+
+
+def path_for(targets_path):
+    return Path(str(targets_path) + '.shared.web.json')
+
+
+def load(targets_path):
+    path = path_for(targets_path)
+    try:
+        if path.stat().st_size > 1024*1024:
+            raise ValueError()
+        data = json.loads(path.read_text())
+        if not isinstance(data, dict) or len(data)>100:
+            raise ValueError()
+        for key, entry in data.items():
+            validate(key,entry['value'])
+            if type(entry['version']) is not int or entry['version'] < 1:
+                raise ValueError()
+        return data
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, KeyError, TypeError, ConfigError) as exc:
+        raise ConfigError('서버 설정을 읽지 못했습니다. 저장 파일을 확인하세요.') from exc
+
+
+def save(targets_path, key, value, version):
+    value = validate(key,value)
+    if type(version) is not int or version < 0:
+        raise ConfigError('설정 버전을 확인하세요.')
+    data=load(targets_path)
+    current=data.get(key,{'version':0})
+    if version != current['version']:
+        raise Conflict('다른 기기에서 설정이 바뀌었습니다. 저장한 설정을 다시 불러온 뒤 수정하세요.')
+    if key not in data and len(data)>=100:
+        raise ConfigError('저장 가능한 설정 수를 초과했습니다.')
+    data[key]={'value':value,'version':version+1}
+    path=path_for(targets_path)
+    fd, temp=tempfile.mkstemp(prefix='.shared-settings-',dir=path.parent)
+    try:
+        with os.fdopen(fd,'w') as stream:
+            json.dump(data,stream,ensure_ascii=False,allow_nan=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp,path)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
+    return data[key]

@@ -1,0 +1,410 @@
+"""Run the real browser script against a small DOM and fake HTTP responses.
+
+These transitions are easy to miss in backend tests: a completed execution must
+release editing without making the already-used plan executable again.
+"""
+
+from pathlib import Path
+import shutil
+import subprocess
+
+import pytest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+SPEC = r"""
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+class Element {
+  constructor(tag = 'div') {
+    this.tagName = tag.toUpperCase();
+    this.children = [];
+    this.dataset = {};
+    this.style = {};
+    this.attributes = {};
+    this.value = '';
+    this.hidden = false;
+    this.disabled = false;
+    this.checked = false;
+    this.open = false;
+    this.textContent = '';
+    this.events = {};
+    this.classList = { toggle() {}, add() {}, remove() {} };
+  }
+  setAttribute(name, value) {
+    this.attributes[name] = String(value);
+    if (name === 'value') this.value = String(value);
+    if (name.startsWith('data-')) this.dataset[name.slice(5)] = String(value);
+  }
+  removeAttribute(name) { delete this.attributes[name]; }
+  append(...nodes) { this.children.push(...nodes); }
+  replaceChildren(...nodes) { this.children = nodes; }
+  addEventListener(name, listener) { this.events[name] = listener; }
+  querySelectorAll(selector) {
+    const result = [];
+    const walk = node => {
+      for (const child of node.children) {
+        if (!(child instanceof Element)) continue;
+        if (selector.startsWith('input') && child.tagName === 'INPUT'
+            && (!selector.includes('[data-symbol]') || 'symbol' in child.dataset)) result.push(child);
+        walk(child);
+      }
+    };
+    walk(this);
+    return result;
+  }
+  querySelector(selector) {
+    if (!this.parts) this.parts = new Map();
+    if (!this.parts.has(selector)) this.parts.set(selector, new Element());
+    return this.parts.get(selector);
+  }
+  get tBodies() { return [this.querySelector('tbody')]; }
+  get firstChild() { return this.children[0]; }
+  scrollIntoView() {}
+  focus() {}
+  showModal() { this.open = true; }
+  close() { this.open = false; }
+}
+
+function plan(id = 'old-plan') {
+  return {
+    plan_id: id, env: 'demo', account: 'fake', ttl_seconds: 300,
+    allow_sell: true, has_trades: true, total_value: 1500, account_cash: 500,
+    cash: 100, reserved_cash: 400, est_cash_after: 50, account_est_cash_after: 450,
+    sell_amount: 0, sell_count: 0, buy_amount: 50, buy_count: 1,
+    cash_weight: .1, cash_target_weight: 0, est_cash_after_weight: .05,
+    preferences: {weights: {AAA:'100'}, cash_usage: {mode:'amount', value:'100'}},
+    rows: [{symbol:'AAA', label:'Example', price:100, qty:10, target_qty:11,
+      current_weight:.9, target_weight:1, post_weight:.95, trade_qty:1,
+      limit_price:100, trade_amount:100, side:'buy'}],
+    settings: {fee_rate:.0025, limit_offset_pct:.5, unmanaged:'ignore', cash_source:'usd'},
+    blocking_orders:[], warnings:[], ignored:[], market_note:null,
+  };
+}
+
+async function app(krFixtures = null) {
+  const elements = new Map();
+  const html = fs.readFileSync('src/kis_rebalancer/static/index.html', 'utf8');
+  const realIds = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]));
+  const element = id => {
+    if (!elements.has(id)) elements.set(id, new Element());
+    return elements.get(id);
+  };
+  const calls = [];
+  const responses = [];
+  const fetch = async (path, options) => {
+    calls.push({path, method:options.method, body:options.body});
+    if (/\/api\/execute(?:\/|$)/.test(path)) throw new Error('Unexpected trading request');
+    let status = 200, body;
+    if (krFixtures && Object.hasOwn(krFixtures, path)) {
+      body = krFixtures[path];
+    } else if (path === '/api/accounts/domestic') {
+      body = {kind:'domestic', source:'kis', env:'demo', configured:true, account:'demo-domestic',
+        totals:{total_value:'100000', holdings_value:'90000', deposit:'10000', pnl:'0', pnl_pct:'0'},
+        holdings:[{symbol:'069500', name:'Example ETF', qty:'1', avg_price:'90000', price:'90000', value:'90000', pnl:'0', pnl_pct:'0'}], notes:[]};
+    } else if (/^\/api\/accounts\/(pension|irp|isa)$/.test(path)) {
+      body = {kind:path.split('/').pop(), source:'kis', broker:'한국투자증권', env:null,
+        configured:false, status:'unconfigured', account:null, totals:null, holdings:[], notes:[],
+        setup_message:'계좌 이전을 마친 뒤 연결해 주세요.'};
+    } else if (path === '/api/orders') {
+      body = {orders:[]};
+    } else if (path === '/api/plan') {
+      assert.ok(responses.length, 'Plan response must be provided explicitly');
+      ({status = 200, body} = responses.shift());
+    } else {
+      throw new Error(`Unexpected request ${options.method} ${path}`);
+    }
+    return {ok:status >= 200 && status < 300, status, json:async () => body};
+  };
+  const context = vm.createContext({
+    document: { addEventListener() {}, hidden:false,
+      body:new Element('body'),
+      getElementById:id => realIds.has(id) ? element(id) : null,
+      createElement:tag => new Element(tag),
+      querySelector:selector => selector.startsWith('meta') ? {content:'fake-token'} : element(selector),
+      querySelectorAll:() => [],
+    },
+    Node:Element, Option:class extends Element { constructor(text,value) { super('option'); this.textContent=text; this.value=value; } },
+    location:{hash:'#domestic'}, window:{addEventListener(){}},
+    fetch, setInterval:() => 0, setTimeout, clearTimeout, AbortController, structuredClone, console,
+  });
+  const source = fs.readFileSync('src/kis_rebalancer/static/app.js', 'utf8');
+  vm.runInContext(source + '\n;globalThis.subject = {state, finished, loadPlan, restoreExecution, renderAutoBuyProgress, updateEditor, updateActionBar, setEditorPreferences, confirmReady, openConfirm, loadAccount, setViewFromHash};', context);
+  // Settle the initial read-only account page before testing the US editor.
+  await new Promise(resolve => setImmediate(resolve));
+  const subject = context.subject;
+  if (krFixtures) vm.runInContext(fs.readFileSync('src/kis_rebalancer/static/kr-orders.js', 'utf8'), context);
+  subject.state.view = 'us';
+  subject.state.plan = plan();
+  subject.state.planAt = Date.now();
+  subject.setEditorPreferences(subject.state.plan.preferences);
+  element('confirm-input').value = 'yes';
+  return {subject, element, calls, responses, location:context.location, krOrderUI:context.window.krOrderUI,
+    loadPerformance:()=>vm.runInContext(fs.readFileSync('src/kis_rebalancer/static/account-performance.js','utf8'), context)};
+}
+
+function completed(subject, element) {
+  subject.state.busy = true;
+  subject.state.execId = 'completed-execution';
+  subject.state.results = [{ok:true, symbol:'AAA', side:'buy', qty:1, limit_price:100, order_no:'FAKE'}];
+  element('exec').hidden = false;
+  subject.finished('fake-log.json');
+}
+
+test('completed sales and partial buy receipts are shown with the remaining cash shortfall', async () => {
+  const {subject, element} = await app();
+  subject.renderAutoBuyProgress({auto_sell_filled:true, plan:{sell_count:5},
+    auto_cash:{required:'546.563', available:'100', shortfall:'446.563'},
+    auto_remaining:[{symbol:'AAA', qty:4}],
+    results:[{symbol:'AAA', side:'buy', qty:2, ok:true, order_no:'FAKE'}]});
+  assert.equal(element('.stepper [data-step="wait"]').dataset.state, 'done');
+  assert.equal(element('.stepper [data-step="buy"]').dataset.state, 'warn');
+  const detail = element('.stepper [data-step="buy"]').querySelector('.step-detail').textContent;
+  assert.match(detail, /매수 2주 접수 · 남은 수량 AAA 4주/);
+  assert.match(detail, /부족 \$446\.56/);
+});
+
+test('US confirmation and completed result show quantities skipped for the budget', async () => {
+  const {subject,element} = await app();
+  const p = subject.state.plan;
+  p.excluded_buys = [{symbol:'AAA', qty:2}];
+  subject.openConfirm();
+  assert.match(element('confirm-excluded-buys').textContent, /예상 매수 제외 AAA 2주/);
+  assert.equal(element('confirm-excluded-buys').hidden, false);
+  subject.restoreExecution({plan:p, env:p.env, account:p.account, exec_id:'done', state:'done',
+      excluded_buys:[{symbol:'AAA',qty:3}], auto_one_batch:true, auto_sell_filled:true, log_path:'fake-log.json',
+      results:[{symbol:'AAA', side:'buy', qty:1, ok:true, order_no:'FAKE', limit_price:100}]});
+  const content = node => node instanceof Element ? node.textContent + node.children.map(content).join('') : String(node);
+  assert.match(content(element('exec-done')), /매수 제외 AAA 3주/);
+});
+
+test('domestic confirmation and completed order show the quantities excluded from buying', async () => {
+  const excluded = [{symbol:'069500', name:'Example ETF', qty:4}];
+  const row = {symbol:'069500', name:'Example ETF', side:'buy', qty:2, limit_price:'10000'};
+  const account = {kind:'domestic', env:'real', account:'masked', configured:true};
+  const {krOrderUI, element} = await app({
+    '/api/domestic/orders': {records:[], deferred:[], execution:{...account, records:[], excluded_buys:excluded,
+      deferred:{state:'partial', message:'매수 종료', sales:[]}, message:'일부 매수 종료'}},
+    '/api/domestic/orders/open': {orders:[]},
+    '/api/domestic/orders/prepare': {...account, rows:[row], buy_budget:'25000', buy_budget_live:true,
+      excluded_buys:excluded},
+  });
+  krOrderUI.connect(account);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(element('kr-exec-summary').textContent, /매수 제외 Example ETF 4주/);
+  krOrderUI.ready(account, {}, {rows:[{trade_qty:2}], buys:20000, sells:0});
+  await element('kr-order-prepare').onclick();
+  assert.equal(element('kr-order-dialog').open, true);
+  assert.match(element('kr-confirm-cash').textContent, /25,000원.*한투 주문가능금액/);
+  assert.match(element('kr-order-review-excluded').textContent, /매수 제외 Example ETF 4주/);
+});
+
+test('pension open-order dialog confirms and submits only the displayed remainder', async () => {
+  const base = '/api/pension/orders';
+  const row = {order_no:'00123', symbol:'379800', side:'buy', qty:'50', filled_qty:'13',
+    remaining_qty:'37', price:'10000', date:'2026-12-08'};
+  const {krOrderUI, element, location, calls} = await app({
+    [base]: {records:[], deferred:[]},
+    [base + '/open']: {orders:[row], management_enabled:true},
+    [base + '/change/prepare']: {ticket_id:'fake-ticket'},
+    [base + '/change/execute']: {state:'accepted', message:'37주 가격 정정 접수'},
+  });
+  location.hash = '#pension';
+  krOrderUI.connect({kind:'pension', env:'real', account:'masked', configured:true});
+  await new Promise(resolve => setImmediate(resolve));
+  const buttons = node => node instanceof Element
+    ? (node.tagName === 'BUTTON' ? [node] : node.children.flatMap(buttons)) : [];
+  const [amend, cancel] = buttons(element('kr-open-orders-list'));
+  assert.match(amend.attributes['aria-label'], /가격 정정/);
+  assert.match(cancel.attributes['aria-label'], /잔량 취소/);
+  amend.events.click();
+  assert.equal(element('order-change-dialog').open, true);
+  assert.match(element('order-change-details').textContent, /미체결 37주/);
+  assert.equal(element('order-change-submit').disabled, true);
+  assert.equal(calls.filter(call => call.path.includes('/change/')).length, 0);
+  element('order-change-price').value = '10100';
+  element('order-change-price').oninput();
+  await element('order-change-submit').onclick();
+  const [prepared, submitted] = calls.filter(call => call.path.includes('/change/'));
+  assert.equal(JSON.parse(prepared.body).remaining_qty, '37');
+  assert.equal(JSON.parse(prepared.body).price, '10100');
+  assert.deepEqual(JSON.parse(submitted.body), {ticket_id:'fake-ticket', confirm:true});
+  assert.match(element('order-change-status').textContent, /37주 가격 정정 접수/);
+});
+
+test('pension registration submits the credentials and reloads the connected balance', async () => {
+  const accountPath = '/api/accounts/pension';
+  const connectPath = `${accountPath}/connect`;
+  const fixtures = {
+    [accountPath]: {kind:'pension', configured:false, can_connect:true, env:null, holdings:[]},
+    [connectPath]: {account:'55****44-22'},
+  };
+  const {subject, element, location, calls} = await app(fixtures);
+  location.hash = '#pension';
+  await subject.setViewFromHash();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(element('pension-connect').hidden, false);
+  element('pension-connect-account').value = '55554444-22';
+  element('pension-connect-key').value = 'fake-key';
+  element('pension-connect-secret').value = 'fake-secret';
+  fixtures[accountPath] = {kind:'pension', configured:true, env:'real', account:'55****44-22', holdings:[], totals:{}};
+  await element('pension-connect').events.submit({preventDefault(){}});
+  assert.deepEqual(JSON.parse(calls.find(call => call.path === connectPath).body),
+    {account:'55554444-22', app_key:'fake-key', app_secret:'fake-secret'});
+  assert.equal(element('pension-connect-secret').value, '');
+  assert.equal(element('pension-connect').hidden, true);
+  assert.equal(element('account').textContent, '55****44-22');
+});
+
+test('trade history renders one verified row for a partly filled site order', async () => {
+  const fill = {symbol:'005930', name:'삼성전자', order_no:'0012', side:'buy', date:'2026-12-07',
+    time:'132000', time_basis:'한국 주문시각', order_qty:'4', filled_qty:'2', remaining_qty:'2',
+    fill_price:'75000', fill_amount:'150000', currency:'KRW', channel:'사이트 주문', result:'partial_open'};
+  const {element, loadPerformance} = await app({
+    '/api/history': {accounts:[]},
+    '/api/fills/domestic': {status:'ok', open_status:'ok', as_of:'2026-12-07T04:20:00Z',
+      start:'2026-12-07', end:'2026-12-07', entries:[fill], orders:[fill]},
+  });
+  loadPerformance();
+  await new Promise(resolve => setImmediate(resolve));
+  const [group] = element('fills-groups').children;
+  const [,body] = group.children[1].firstChild.children;
+  assert.equal(body.children.length, 1);
+  const cells = body.firstChild.children.map(cell=>cell.textContent);
+  assert.ok(cells.includes('일부 체결 · 잔량 미체결'));
+  assert.ok(cells.includes('주문 4주 · 체결 2주 · 미체결 2주'));
+  assert.ok(cells.includes('사이트 주문'));
+});
+
+test('finished execution unlocks comparison but cannot confirm the used plan', async () => {
+  const {subject, element, calls} = await app();
+  completed(subject, element);
+  assert.equal(subject.state.busy, false);
+  assert.equal(subject.state.execId, null);
+  assert.equal(element('editor-fields').disabled, false);
+  assert.equal(element('compare-preferences').disabled, false);
+  assert.equal(element('save-preferences').disabled, false);
+  assert.equal(element('editor-execution-link').hidden, true);
+  assert.equal(element('exec').hidden, false, 'Finished results remain visible');
+  assert.equal(element('execute').disabled, true);
+  assert.equal(subject.confirmReady(), false);
+  subject.openConfirm();
+  assert.equal(element('confirm').open, false, 'Old plan cannot reopen confirmation');
+  assert.ok(calls.every(call => !call.path.startsWith('/api/execute')));
+});
+
+test('comparison after completion obtains a fresh plan and preserves the cash draft', async () => {
+  const {subject, element, responses, calls} = await app();
+  completed(subject, element);
+  responses.push({body:plan('new-plan')});
+  await subject.loadPlan();
+  assert.equal(subject.state.plan.plan_id, 'new-plan');
+  assert.equal(subject.state.loading, false);
+  assert.equal(subject.state.dirty, false);
+  assert.equal(subject.state.execId, null);
+  assert.equal(element('exec').hidden, true);
+  assert.equal(element('editor-fields').disabled, false);
+  assert.equal(element('compare-preferences').disabled, false);
+  assert.equal(element('execute').disabled, false);
+  const request = calls.find(call => call.path === '/api/plan');
+  assert.equal(request.method, 'POST');
+  assert.deepEqual(JSON.parse(request.body).cash_usage, {mode:'amount', value:'100'});
+  assert.equal(calls.filter(call => call.path.startsWith('/api/execute')).length, 0);
+});
+
+test('a server conflict restores an unresolved execution and keeps controls locked', async () => {
+  const {subject, element, responses, calls} = await app();
+  responses.push({status:409, body:{code:'busy', error:'Review the previous execution', execution:{
+    exec_id:'unresolved', plan_id:'old-plan', plan:plan(), env:'demo', account:'fake',
+    state:'error', failure_phase:'sells', failure_kind:'unknown',
+    error:{message:'Order response unavailable'}, results:[], log_path:'fake-log.json',
+  }}});
+  await subject.loadPlan();
+  assert.equal(subject.state.loading, false);
+  assert.equal(subject.state.execId, 'unresolved');
+  assert.equal(subject.state.busy, true);
+  assert.equal(element('editor-fields').disabled, true);
+  assert.equal(element('compare-preferences').disabled, true);
+  assert.equal(element('save-preferences').disabled, true);
+  assert.equal(element('editor-execution-link').hidden, false);
+  assert.equal(subject.confirmReady(), false);
+  assert.equal(element('exec').hidden, false);
+  assert.equal(calls.filter(call => call.path.startsWith('/api/execute')).length, 0);
+});
+
+test('failed quote calculation releases editing while leaving execution disabled', async () => {
+  const {subject, element, responses} = await app();
+  completed(subject, element);
+  responses.push({status:502, body:{code:'kis', error:'Price lookup failed'}});
+  await subject.loadPlan();
+  assert.equal(subject.state.loading, false);
+  assert.equal(subject.state.busy, false);
+  assert.equal(element('editor-fields').disabled, false);
+  assert.equal(element('compare-preferences').disabled, false);
+  assert.equal(element('execute').disabled, true);
+  assert.equal(subject.confirmReady(), false);
+  assert.equal(element('exec').hidden, false, 'A failed comparison retains the previous results');
+  assert.equal(element('alert').textContent, 'Price lookup failed');
+});
+
+test('unconnected accounts hide the previous balance and have no refresh or manual entry', async () => {
+  const {subject, element, calls, location} = await app();
+  location.hash = '#domestic';
+  subject.setViewFromHash();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(element('account-data').hidden, false);
+  assert.equal(element('account-refresh').hidden, false);
+  assert.equal(element('account-rows').children.length, 1);
+  for (const kind of ['pension', 'irp', 'isa']) {
+    location.hash = `#${kind}`;
+    subject.setViewFromHash();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(element('account-data').hidden, true);
+    assert.equal(element('account-empty').hidden, false);
+    assert.equal(element('account-refresh').hidden, true);
+    assert.equal(element('account-rows').children.length, 0);
+    assert.equal(element('account').textContent, '');
+    assert.equal(element('env-badge').textContent, '연결 전');
+    assert.equal(element('account-meta').textContent, '계좌 연결 전');
+    assert.match(element('account-empty-title').textContent, /한국투자증권.*연결 전/);
+    assert.equal(element('account-empty-message').textContent, '계좌 이전을 마친 뒤 연결해 주세요.');
+    if (kind === 'irp') assert.match(element('account-notice').textContent, /IRP 주문을 지원하지/);
+  }
+  assert.ok(calls.every(call => call.method === 'GET'));
+  const html = fs.readFileSync('src/kis_rebalancer/static/index.html', 'utf8');
+  assert.doesNotMatch(html, /신한|isa-editor|isa-edit|account-source/);
+});
+
+test('switching account pages preserves the US cash draft and comparison controls', async () => {
+  const {subject, element, calls, location} = await app();
+  subject.state.usStarted = true;
+  element('cash-value').value = '75';
+  location.hash = '#isa';
+  subject.setViewFromHash();
+  await new Promise(resolve => setImmediate(resolve));
+  location.hash = '#us';
+  subject.setViewFromHash();
+  assert.equal(element('us-view').hidden, false);
+  assert.equal(element('account-view').hidden, true);
+  assert.equal(element('cash-value').value, '75');
+  assert.equal(subject.state.plan.plan_id, 'old-plan');
+  assert.equal(element('editor-fields').disabled, false);
+  assert.equal(element('compare-preferences').disabled, false);
+  assert.ok(calls.every(call => call.method === 'GET'));
+});
+
+"""
+
+
+def test_frontend_execution_transitions():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js is required for the browser state regression test")
+    result = subprocess.run(
+        [node, "-"], input=SPEC, text=True, capture_output=True, cwd=ROOT, timeout=20
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

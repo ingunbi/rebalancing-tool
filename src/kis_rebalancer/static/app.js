@@ -1,0 +1,1753 @@
+"use strict";
+
+// 서버가 화면을 열 때마다 새로 만든 토큰. API 를 부를 때 꼭 같이 보냅니다.
+const TOKEN = document.querySelector('meta[name="rebalancer-token"]').content;
+const WAIT_SECONDS = 60; // 매도 체결을 기다릴 시간
+const POLL_MS = 3000;
+
+const $ = (id) => document.getElementById(id);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const homeCurrencyKey = "balance.home.display-currency";
+
+function initialHomeCurrency() {
+  try { return localStorage.getItem(homeCurrencyKey) === "USD" ? "USD" : "KRW"; }
+  catch { return "KRW"; }
+}
+
+const state = {
+  status: null,
+  plan: null,
+  planAt: 0,
+  busy: false, // 주문 진행 중
+  loading: false,
+  execId: null,
+  results: [],
+  preferences: null,
+  savedPreferences: null,
+  defaultPreferences: null,
+  dirty: false,
+  view: "home",
+  usStarted: false,
+  accounts: {},
+  accountRequest: 0,
+  accountReady: {},
+  home: null,
+  homeAt: 0,
+  homeLoading: false,
+  homeCurrency: initialHomeCurrency(),
+  history: null,
+  historySeries: `combined-${initialHomeCurrency()}`,
+};
+
+// ---------------------------------------------------------------- 공통
+
+async function api(method, path, body) {
+  let res;
+  try {
+    res = await fetch(path, {
+      method,
+      headers: { "Content-Type": "application/json", "X-Rebalancer-Token": TOKEN },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch (e) {
+    const err = new Error("화면 서버에 연결할 수 없습니다. 터미널에서 rebalance ui 가 켜져 있는지 확인하세요.");
+    err.code = "network";
+    throw err;
+  }
+  let data = {};
+  try {
+    data = await res.json();
+  } catch (_) {}
+  if (!res.ok) {
+    if (res.status === 401 && data.code === "auth_required") {
+      $("auth-expired").hidden = false;
+      state.planAt = 0;
+      state.dirty = true;
+      updateActionBar();
+    }
+    const err = new Error(data.error || `요청이 실패했습니다 (${res.status})`);
+    err.status = res.status;
+    err.code = data.code;
+    err.data = data;
+    throw err;
+  }
+  return data;
+}
+
+function h(tag, attrs, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k === "style") Object.assign(el.style, v);
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of children.flat()) {
+    if (c == null || c === false) continue;
+    el.append(c instanceof Node ? c : String(c));
+  }
+  return el;
+}
+
+const usdFmt = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+const usd = (x) => (x == null ? "–" : usdFmt.format(x));
+const pct = (x) => (x == null ? "–" : `${(x * 100).toFixed(2)}%`);
+const qty = (n) => Number(n).toLocaleString("en-US");
+function pp(x) {
+  const v = Math.round(x * 10000) / 100;
+  if (v === 0) return "±0.00%p";
+  return `${v > 0 ? "+" : "−"}${Math.abs(v).toFixed(2)}%p`;
+}
+const sideText = (side) => (side === "buy" ? "매수" : "매도");
+const clock = (d) => d.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+
+function showAlert(message) {
+  const el = $("alert");
+  if (!message) {
+    el.hidden = true;
+    el.textContent = "";
+    return;
+  }
+  el.textContent = message;
+  el.hidden = false;
+  el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+
+function setLoading(text) {
+  $("loading").hidden = !text;
+  if (text) $("loading-text").textContent = text;
+}
+
+// ---------------------------------------------------------------- 계좌별 조회 화면
+
+const wonFmt = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 0 });
+const won = (value) => value == null ? "제공되지 않음" : `${wonFmt.format(value)}원`;
+const rate = (value) => value == null ? "—" : `${Number(value) > 0 ? "+" : ""}${Number(value).toFixed(2)}%`;
+const signedWon = (value) => value == null ? "—" : `${Number(value) > 0 ? "+" : ""}${won(value)}`;
+const dateTime = (value) => value ? new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(value)) : "—";
+const accountTitles = { domestic: "국내주식", pension: "연금저축", irp: "퇴직연금 IRP", isa: "ISA" };
+const siteOrderKinds = new Set(["us", "domestic", "isa", "pension"]);
+const accountDescriptions = {
+  domestic: "한국투자증권 일반계좌의 국내주식·ETF 잔고를 확인하세요.",
+  pension: "한국투자증권 연금저축 계좌의 국내주식·ETF 잔고를 확인하세요.",
+  irp: "한국투자증권 퇴직연금 IRP 계좌의 주식·ETF·ETN 잔고를 확인하세요.",
+  isa: "한국투자증권 ISA 계좌의 국내주식·ETF 잔고를 확인하세요.",
+};
+
+function setViewFromHash() {
+  const hash = location.hash.slice(1);
+  const usAnchors = ["us", "plan-editor", "comparison", "order-plan", "open-orders", "exec"];
+  const view = hash === "main-content" ? state.view
+    : Object.hasOwn(accountTitles, hash) ? hash : usAnchors.includes(hash) ? "us" : "home";
+  if (state.view === "pension" && view !== "pension") clearPensionConnection();
+  state.view = view;
+  if ($("irp-planner")) $("irp-planner").hidden = true;
+  document.body.dataset.view = view;
+  $("home-view").hidden = view !== "home";
+  $("us-view").hidden = view !== "us";
+  $("account-view").hidden = view === "us" || view === "home";
+  $("view-currency").textContent = view === "home" ? "USD · KRW" : view === "us" ? "USD" : "KRW";
+  $("view-breadcrumb").textContent = view === "home" ? "전체 계좌" : view === "us" ? "미국주식 리밸런싱" : `${accountTitles[view]} 조회`;
+  document.querySelectorAll(".nav-link[data-view]").forEach((link) => {
+    if (link.dataset.view === view) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  });
+  if (view === "home") {
+    $("market").hidden = true;
+    $("env-badge").hidden = true;
+    $("account").textContent = "";
+    loadHome();
+  } else if (view === "us") {
+    const s = state.plan || state.status;
+    if (s) renderHeader(s.env, s.account, s.market_note);
+    if (!state.usStarted) { state.usStarted = true; boot(); }
+  } else {
+    $("market").hidden = true;
+    $("env-badge").hidden = true;
+    $("account").textContent = "";
+    $("account-title").textContent = Object.hasOwn(accountTitles, view) ? `${accountTitles[view]} 리밸런싱` : `${accountTitles[view]} 조회`;
+    $("account-eyebrow").textContent = "한국투자증권 · 조회 및 리밸런싱";
+    $("account-description").textContent = accountDescriptions[view];
+    const canOrder = siteOrderKinds.has(view);
+    $("account-capability").textContent = canOrder ? "사이트 지정가 주문" : "사이트에서 리밸런싱 비교";
+    $("account-notice").textContent = canOrder
+      ? "목표 비중을 비교한 뒤 아래에서 지정가 주문을 준비할 수 있습니다."
+      : "한투 Open API는 IRP 주문을 지원하지 않습니다. 리밸런싱을 비교한 뒤 한투 앱에서 매매하세요.";
+    // 새로고침 버튼은 연결된 계좌를 확인한 뒤 renderAccount에서 표시합니다.
+    $("account-refresh").hidden = !state.accounts[view]?.configured;
+    loadAccount(view);
+  }
+}
+
+// ---------------------------------------------------------------- 전체 계좌 홈 (조회 전용)
+
+const homeTitles = { us: "미국주식", ...accountTitles };
+const homeSymbols = { us: "US", domestic: "KR", pension: "연금", irp: "IRP", isa: "ISA" };
+const homeStatus = { ok: "조회 완료", partial: "일부 조회", error: "조회 실패", unconfigured: "연결 전" };
+const homeAmount = (value, currency) => value == null || value === "" || !Number.isFinite(Number(value))
+  ? "—" : currency === "USD" ? usd(value) : won(value);
+const homeConvertedAmount = (value, currency, rate) => currency === "USD" && rate != null && value != null && value !== ""
+  ? homeAmount(Number(value) * rate, "KRW") : homeAmount(value, currency);
+
+async function loadHome(force = false) {
+  if (state.homeLoading) return;
+  state.homeLoading = true;
+  $("home-refresh").disabled = true;
+  $("home-refresh").textContent = "조회 중…";
+  $("home-loading").hidden = !!state.home;
+  $("home-error").hidden = true;
+  $("home-meta").textContent = state.home
+    ? `마지막 조회 ${dateTime(state.home.as_of)} · 새로 조회 중…` : "연결된 계좌를 조회하는 중…";
+  try {
+    const data = await api("GET", "/api/overview");
+    state.home = data;
+    state.homeAt = Date.now();
+    renderHome(data);
+    loadHistory();
+    document.dispatchEvent(new Event("account-overview-updated"));
+  } catch (e) {
+    state.homeAt = 0;
+    $("home-error").textContent = `전체 계좌를 새로 조회하지 못했습니다. ${e.message}${state.home ? " 아래는 마지막으로 조회한 자료입니다." : " 전체 새로고침으로 다시 확인해 주세요."}`;
+    $("home-error").hidden = false;
+    $("home-meta").textContent = state.home
+      ? `마지막 성공 조회 ${dateTime(state.home.as_of)} · 새로고침 실패` : "조회 실패 · 다시 확인해 주세요";
+  } finally {
+    state.homeLoading = false;
+    $("home-loading").hidden = true;
+    $("home-refresh").disabled = false;
+    $("home-refresh").textContent = "↻ 전체 새로고침";
+  }
+}
+
+function renderHomeAmounts(data) {
+  const accounts = data.accounts || [];
+  const currencies = data.currency_totals || [];
+  const rate = Number(data.exchange_rate?.krw_per_usd);
+  const rateAvailable = Number.isFinite(rate) && rate > 0;
+  const selected = state.homeCurrency;
+  const converted = selected === "KRW" && rateAvailable ? rate : null;
+  const combined = data.combined_total;
+  const alternate = selected === "KRW" ? "USD" : "KRW";
+  $("home-grand-value").textContent = homeAmount(combined?.[selected], selected);
+  $("home-grand-detail").textContent = combined
+    ? `${homeAmount(combined[alternate], alternate)} 환산 · ${combined.partial ? "일부 금액 미확인" : "조회된 달러·원화 자산 합계"}`
+    : "달러 자산과 원화 자산이 모두 확인되면 표시됩니다.";
+  $("home-fx-rate").textContent = rateAvailable
+    ? `1 USD = ${rate.toLocaleString("ko-KR", { maximumFractionDigits: 4 })}원 · ${data.exchange_rate.source} · ${dateTime(data.exchange_rate.as_of)} 조회`
+    : "환율을 확인하지 못했습니다.";
+  for (const currency of ["KRW", "USD"]) {
+    const button = $("home-display-" + currency.toLowerCase());
+    button.setAttribute("aria-pressed", String(currency === selected));
+    button.classList.toggle("active", currency === selected);
+  }
+  if (state.view === "home") $("view-currency").textContent = converted ? "KRW" : "USD · KRW";
+  $("home-totals").replaceChildren(...["USD", "KRW"].map(currency => {
+    const total = currencies.find(item => item.currency === currency);
+    const inKrw = currency === "USD" && converted != null;
+    const formatAmount = value => homeConvertedAmount(value, currency, converted);
+    const caption = !total || total.total_value == null ? "합계 확인 전" : total.partial ? "확인된 금액 합계 · 일부 금액 미확인" : "조회된 자산 합계";
+    return h("section", { class: `home-currency-card ${currency.toLowerCase()}`, "aria-label": `${currency} 조회 자산` },
+      h("div", { class: "home-currency-head" },
+        h("span", {}, currency === "USD" ? "달러 자산" : "원화 자산"), h("span", { class: "currency-chip" }, inKrw ? "KRW 환산" : currency)),
+      h("div", { class: "home-total-value" }, formatAmount(total?.total_value)),
+      h("p", { class: "home-total-caption" }, inKrw && total?.total_value != null ? `${homeAmount(total.total_value, "USD")} · ${caption}` : caption),
+      h("dl", { class: "home-total-breakdown" },
+        h("div", {}, h("dt", {}, "주식 평가액"), h("dd", {}, formatAmount(total?.holdings_value))),
+        h("div", {}, h("dt", {}, currency === "USD" ? (accounts.find(a => a.kind === "us")?.cash_label || "조회된 달러 현금") : "D+2 정산예수금"), h("dd", {}, formatAmount(total?.cash)))),
+    );
+  }));
+  $("home-accounts").replaceChildren(...accounts.map(a => renderHomeAccount(a, converted)));
+  if (typeof window.syncAccountOrder === "function") window.syncAccountOrder();
+}
+
+function selectHomeCurrency(currency) {
+  state.homeCurrency = currency;
+  try { localStorage.setItem(homeCurrencyKey, currency); } catch { /* Display still works for this page. */ }
+  if (state.home) renderHomeAmounts(state.home);
+}
+
+function renderHome(data) {
+  $("home-data").hidden = false;
+  $("home-error").hidden = true;
+  $("home-meta").textContent = `조회 ${dateTime(data.as_of)} · 한국시간`;
+  const accounts = data.accounts || [];
+  const hasDemo = accounts.some(a => a.env === "demo");
+  const hasMock = accounts.some(a => a.env === "mock");
+  if (hasDemo || hasMock) $("home-meta").textContent += hasDemo ? " · 데모 자료 포함" : " · 모의계좌 포함";
+  renderHomeAmounts(data);
+  const available = accounts.filter(a => a.status === "ok" || a.status === "partial").length;
+  const pending = accounts.filter(a => !a.configured).length;
+  const failed = accounts.filter(a => a.status === "error").length;
+  const partial = accounts.filter(a => a.status === "partial").length;
+  $("home-coverage").replaceChildren(
+    h("div", { class: "home-coverage-number" }, String(available), h("span", {}, ` / ${accounts.length}`)),
+    h("p", { class: "home-coverage-description" }, `조회 화면 ${available}개 확인${partial ? ` · 일부 조회 ${partial}개` : ""}`),
+    h("p", { class: "home-coverage-pending" }, [pending ? `연결 전 ${pending}개` : "", failed ? `조회 실패 ${failed}개` : ""].filter(Boolean).join(" · ") || "모든 화면을 조회했습니다."),
+  );
+  $("home-connections").replaceChildren(...accounts.map(a => h("a", {
+    href: `#${a.kind}`, class: `home-connection ${a.status}`, "aria-label": `${homeTitles[a.kind]} ${homeStatus[a.status] || "확인 필요"}`,
+  }, h("span", { class: "connection-dot", "aria-hidden": "true" }), a.kind === "irp" ? "IRP" : homeTitles[a.kind])));
+  const issues = [];
+  if (pending) issues.push(`연결 대기: ${accounts.filter(a => !a.configured).map(a => homeTitles[a.kind]).join(" · ")}. 계좌 이전 후 연결하면 여기에 표시됩니다.`);
+  if (failed || partial) issues.push("조회에 실패했거나 일부만 확인된 항목이 있습니다. 표시된 금액은 계좌별 상태와 함께 확인해 주세요.");
+  $("home-notice").textContent = issues.join(" ");
+  $("home-notice").hidden = !issues.length;
+}
+
+function renderHomeAccount(a, rate) {
+  const ready = a.status === "ok" || a.status === "partial";
+  const t = ready ? a.totals : null;
+  const env = a.env === "demo" ? "데모" : a.env === "mock" ? "모의" : a.env === "real" ? "실계좌" : null;
+  const formatAmount = value => homeConvertedAmount(value, a.currency, rate);
+  const details = ready
+    ? h("dl", { class: "home-account-details" },
+        h("div", {}, h("dt", {}, "보유 종목"), h("dd", {}, a.holding_count == null ? "—" : `${a.holding_count}개`)),
+        h("div", {}, h("dt", {}, "주식 평가액"), h("dd", {}, formatAmount(t?.holdings_value))),
+        h("div", {}, h("dt", {}, a.cash_label || "조회 현금"), h("dd", {}, formatAmount(t?.cash))),
+        h("div", {}, h("dt", {}, "평가손익"), h("dd", { class: Number(t?.pnl) > 0 ? "buy" : Number(t?.pnl) < 0 ? "sell" : "" }, `${Number(t?.pnl) > 0 ? "+" : ""}${formatAmount(t?.pnl)}`)))
+    : h("p", { class: "home-account-message" }, a.error || a.setup_message || "계좌를 연결하면 자산과 현황을 확인할 수 있습니다.");
+  return h("article", { class: `home-account-card ${a.configured ? "connected" : "pending"}`, "data-kind": a.kind },
+    h("div", { class: "home-account-head" },
+      h("span", { class: `home-account-icon ${a.kind}`, "aria-hidden": "true" }, homeSymbols[a.kind]),
+      h("div", { class: "home-account-name" }, h("h3", {}, homeTitles[a.kind]), h("span", {}, a.account || "한국투자증권")),
+      h("span", { class: `home-state ${a.status}` }, homeStatus[a.status] || "확인 필요")),
+    h("div", { class: `home-account-value ${ready ? "" : "unavailable"}` }, ready ? formatAmount(t?.total_value) : a.configured ? "확인하지 못했어요" : "연결 후 표시됩니다"),
+    details,
+    ready && a.status === "partial" ? h("p", { class: "home-account-message" }, a.error || "일부 금액을 확인하지 못했습니다.") : null,
+    ready ? h("p", { class: "home-account-time" }, `${env ? `${env} · ` : ""}${dateTime(a.as_of)} 조회${a.currency === "USD" && rate != null ? " · 원화 환산" : ""}`) : null,
+    h("div", { class: "home-account-footer" },
+      h("span", {}, !a.configured ? "계좌 연결 대기" : siteOrderKinds.has(a.kind) ? "리밸런싱 · 주문" : "리밸런싱 비교"),
+      h("a", { class: a.configured ? "btn primary" : "btn", href: `#${a.kind}`, "aria-label": `${homeTitles[a.kind]} ${a.configured ? "상세 보기" : "연결 안내"}` }, a.configured ? "상세 보기 →" : "연결 안내 →")),
+  );
+}
+
+// ---------------------------------------------------------------- 자산 추이 (하루 한 번 기록, 조회 전용)
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+function svg(tag, attrs, ...children) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) el.setAttribute(k, v);
+  for (const c of children) if (c != null) el.append(c);
+  return el;
+}
+const historyMoney = (value, currency) => value == null ? "—" : currency === "USD" ? usd(value) : won(value);
+function signedMoney(value, currency) {
+  if (value == null) return "—";
+  const n = Number(value);
+  return `${n > 0 ? "+" : n < 0 ? "−" : ""}${historyMoney(Math.abs(n), currency)}`;
+}
+const signClass = (value) => Number(value) > 0 ? "buy" : Number(value) < 0 ? "sell" : "";
+const shortDate = (iso) => { const [, m, d] = iso.split("-"); return `${Number(m)}/${Number(d)}`; };
+
+async function loadHistory() {
+  try {
+    state.history = await api("GET", "/api/history");
+    renderHistory();
+  } catch (e) {
+    $("history-meta").textContent = `자산 기록을 불러오지 못했습니다. ${e.message}`;
+    $("history-chart").hidden = true;
+    $("history-periods").hidden = true;
+    $("history-fx-note").hidden = true;
+  }
+}
+
+function renderHistory() {
+  const data = state.history;
+  if (!data) return;
+  const currencies = data.currencies || [];
+  const fxNote = $("history-fx-note");
+  fxNote.hidden = true;
+  if (!data.enabled || !currencies.length) {
+    $("history-tabs").replaceChildren();
+    $("history-chart").hidden = true;
+    $("history-periods").hidden = true;
+    $("history-meta").textContent = data.enabled
+      ? `아직 기록이 없습니다. 서버가 켜져 있으면 매일 ${data.record_time}(한국시간) 이후 하루 한 번 계좌별 평가액을 저장합니다.`
+      : "이 서버에서는 자산 기록을 사용하지 않습니다.";
+    return;
+  }
+  const labels = { KRW: "원화", USD: "달러" };
+  const series = [
+    ...(data.combined || []).map(c => ({ ...c, key: `combined-${c.currency}`, label: `총자산 · ${labels[c.currency]}`, combined: true })),
+    ...currencies.map(c => ({ ...c, key: c.currency, label: `${labels[c.currency]} 자산` })),
+  ];
+  const current = series.find(c => c.key === state.historySeries) || series[0];
+  state.historySeries = current.key;
+  $("history-tabs").replaceChildren(...series.map(c => h("button", {
+    type: "button", class: `history-tab ${c.key === current.key ? "active" : ""}`,
+    "aria-pressed": c.key === current.key ? "true" : "false",
+    onclick: () => { state.historySeries = c.key; renderHistory(); },
+  }, c.label)));
+  if (current.combined) {
+    const skipped = data.record_count - current.series.length;
+    const basis = current.series[0]?.exchange_rate?.source === "데모 환율" ? "데모 환율을 적용했습니다."
+      : "자산과 함께 저장된 한투 환율을 적용합니다. 환율 저장 전의 기록은 한투 원·달러 종가를 적용하며, 휴장일은 직전 종가를 사용합니다.";
+    fxNote.textContent = basis
+      + (skipped ? ` 두 통화 기록 또는 환율을 확인할 수 없는 ${skipped}일은 빠졌습니다.` : "");
+    fxNote.hidden = false;
+  }
+  const firstDate = current.series[0]?.date;
+  const lastDate = current.series.at(-1)?.date;
+  $("history-meta").textContent = current.combined && !firstDate ? "합산할 수 있는 기록을 아직 확인하지 못했습니다."
+    : `${shortDate(firstDate)} ~ ${shortDate(lastDate)} · 기록 ${current.series.length}일 · 매일 ${data.record_time} 이후 하루 한 번 저장`;
+  renderHistoryChart(current);
+  $("history-periods").hidden = !current.periods.length;
+  $("history-periods").replaceChildren(...current.periods.map(p => {
+    if (!p.base_date) {
+      return h("div", { class: "history-period empty" }, h("div", { class: "history-period-label" }, p.label),
+        h("div", { class: "history-period-value" }, "—"), h("div", { class: "history-period-sub" }, "비교할 이전 기록 없음"));
+    }
+    const pctText = p.value_change_pct == null ? "" : ` (${rate(p.value_change_pct)})`;
+    return h("div", { class: "history-period" },
+      h("div", { class: "history-period-label" }, p.label, h("span", {}, `${shortDate(p.base_date)} 대비`)),
+      h("div", { class: `history-period-value ${signClass(p.value_change)}` }, signedMoney(p.value_change, current.currency)),
+      h("div", { class: "history-period-sub" }, `평가액${pctText}`),
+      h("div", { class: `history-period-pnl ${signClass(p.pnl_change)}` }, `평가손익 ${signedMoney(p.pnl_change, current.currency)}`),
+      p.excluded?.length ? h("div", { class: "history-period-sub" }, `시작일 기록이 없는 계좌 ${p.excluded.length}개 제외`) : null);
+  }));
+}
+
+function renderHistoryChart(current) {
+  const points = current.series.filter(p => p.total_value != null).map(p => ({ ...p, value: Number(p.total_value) }));
+  const chart = $("history-chart");
+  chart.hidden = false;
+  if (points.length < 2) {
+    chart.replaceChildren(h("p", { class: "history-chart-empty" }, "기록이 2일 이상 쌓이면 그래프가 표시됩니다."));
+    return;
+  }
+  const W = 720, H = 190, top = 12, bottom = 8;
+  const values = points.map(p => p.value);
+  let min = Math.min(...values), max = Math.max(...values);
+  if (max === min) { max += 1; min -= 1; }
+  const pad = (max - min) * 0.08;
+  min -= pad; max += pad;
+  const x = (i) => (i / (points.length - 1)) * W;
+  const y = (v) => top + (1 - (v - min) / (max - min)) * (H - top - bottom);
+  const line = points.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p.value).toFixed(1)}`).join(" ");
+  const area = `${line} L${W},${H} L0,${H} Z`;
+  const first = points[0], last = points[points.length - 1];
+  const label = `${current.label} 평가액 추이, ${shortDate(first.date)} ${historyMoney(first.value, current.currency)}에서 ${shortDate(last.date)} ${historyMoney(last.value, current.currency)}`;
+  const graphic = svg("svg", { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", role: "img", "aria-label": label, class: "history-svg" },
+    svg("path", { d: area, class: "history-area" }),
+    svg("path", { d: line, class: "history-line", "vector-effect": "non-scaling-stroke" }),
+    ...points.map((p, i) => svg("circle", { cx: x(i).toFixed(1), cy: y(p.value).toFixed(1), r: p.partial ? 3 : 6, class: p.partial ? "history-partial" : "history-hit" },
+      svg("title", {}, [
+        p.date, historyMoney(p.value, current.currency), p.partial ? "일부 계좌 기록 없음" : "",
+        p.exchange_rate ? `1달러 = ${Number(p.exchange_rate.krw_per_usd).toLocaleString("ko-KR")}원 (${p.exchange_rate.source}${p.exchange_rate.date ? ` ${shortDate(p.exchange_rate.date)}` : ""})` : "",
+      ].filter(Boolean).join(" · ")))));
+  // replaceChildren는 null을 "null" 글자로 넣으므로 빈 항목을 걸러냅니다.
+  chart.replaceChildren(...[
+    h("div", { class: "history-axis" }, h("span", {}, historyMoney(max, current.currency)), h("span", {}, historyMoney(min, current.currency))),
+    h("div", { class: "history-plot" }, graphic),
+    h("div", { class: "history-dates" }, h("span", {}, shortDate(first.date)), h("span", {}, `${shortDate(last.date)} · ${historyMoney(last.value, current.currency)}`)),
+    points.some(p => p.partial) ? h("p", { class: "history-chart-note" }, "작은 점은 일부 계좌를 조회하지 못한 날이라 합계가 실제보다 작을 수 있습니다.") : null,
+  ].filter(Boolean));
+}
+
+function accountError(message) {
+  $("account-error").textContent = message || "";
+  $("account-error").hidden = !message;
+}
+
+function clearPensionConnection() {
+  for (const field of ["account", "key", "secret"]) $("pension-connect-" + field).value = "";
+  $("pension-connect-error").hidden = true;
+  $("pension-connect-error").textContent = "";
+}
+
+async function connectPension(event) {
+  event.preventDefault();
+  const button = $("pension-connect-submit");
+  if (state.view !== "pension" || $("pension-connect").hidden || button.disabled) return;
+  const error = $("pension-connect-error");
+  error.hidden = true;
+  button.disabled = true;
+  button.textContent = "한투 계좌 확인 중…";
+  try {
+    await api("POST", "/api/accounts/pension/connect", {
+      account: $("pension-connect-account").value,
+      app_key: $("pension-connect-key").value,
+      app_secret: $("pension-connect-secret").value,
+    });
+    clearPensionConnection();
+    delete state.accounts.pension;
+    state.homeAt = 0;
+    if (state.view === "pension") await loadAccount("pension", true);
+  } catch (e) {
+    if (state.view === "pension") {
+      error.textContent = e.message;
+      error.hidden = false;
+    }
+  } finally {
+    button.disabled = false;
+    button.textContent = "연금저축 계좌 연결";
+  }
+}
+
+async function loadAccount(kind, force = false) {
+  if (!Object.hasOwn(accountTitles, kind)) return;
+  const request = ++state.accountRequest;
+  if (!force && state.accounts[kind] && Date.now() - (state.accounts[kind]._receivedAt || 0) < 5000) {
+    state.accountReady[kind] = true;
+    $("account-loading").hidden = true;
+    $("account-refresh").disabled = false;
+    accountError(null);
+    renderAccount(state.accounts[kind]);
+    return;
+  }
+  state.accountReady[kind] = false;
+  $("account-data").hidden = true;
+  $("account-empty").hidden = true;
+  $("account-loading").hidden = false;
+  $("account-refresh").disabled = true;
+  $("account-meta").textContent = "";
+  accountError(null);
+  try {
+    const data = await api("GET", `/api/accounts/${kind}`);
+    if (request !== state.accountRequest) return;
+    data._receivedAt = Date.now();
+    state.accounts[kind] = data;
+    state.accountReady[kind] = true;
+    if (state.view === kind) renderAccount(data);
+  } catch (e) {
+    if (state.view === kind && request === state.accountRequest) {
+      accountError(`잔고를 확인하지 못했습니다. ${e.message}`);
+      $("account-data").hidden = true;
+      $("account-empty").hidden = true;
+      $("account-refresh").hidden = false;
+      $("account-meta").textContent = "조회 실패 · 새로고침으로 다시 확인하세요";
+    }
+  } finally {
+    if (state.view === kind && request === state.accountRequest) {
+      $("account-loading").hidden = true;
+      $("account-refresh").disabled = false;
+    }
+  }
+}
+
+function renderAccount(data) {
+  if (state.view !== data.kind) return;
+  window.krOrderUI?.connect(data);
+  if (typeof window.renderIrpPlanner === "function") window.renderIrpPlanner(data);
+  $("account").textContent = data.account || "";
+  $("env-badge").hidden = false;
+  $("env-badge").className = `badge ${data.env === "real" ? "real" : data.env === "demo" ? "demo" : "mock"}`;
+  $("env-badge").textContent = !data.configured ? "연결 전" : data.env === "demo" ? "데모" : data.env === "real" ? "실계좌 조회" : "모의계좌 조회";
+  $("account-data").hidden = !data.configured;
+  $("account-empty").hidden = data.configured;
+  $("account-refresh").hidden = !data.configured;
+  $("pension-connect").hidden = data.kind !== "pension" || data.configured || !data.can_connect;
+  if (!data.configured) {
+    $("account-meta").textContent = "계좌 연결 전";
+    $("account-empty-title").textContent = `한국투자증권 ${accountTitles[data.kind]} 계좌 연결 전`;
+    $("account-empty-message").textContent = data.setup_message || "계좌 이전을 마친 뒤 한국투자증권 계좌를 연결해 주세요.";
+    $("account-rows").replaceChildren();
+    $("account-notes").replaceChildren();
+    return;
+  }
+  $("account-meta").textContent = `조회 ${dateTime(data.as_of)} · 한국시간 · KRW 기준`;
+  const t = data.totals;
+  $("account-total").textContent = won(t.total_value);
+  $("account-total-sub").textContent = "증권사에서 조회한 총평가금액";
+  $("account-holdings").textContent = won(t.holdings_value);
+  $("account-count").textContent = `보유 종목 ${data.holdings.length}개`;
+  $("account-deposit").textContent = won(t.deposit);
+  $("account-deposit-sub").textContent = "예수금과 주문가능금액은 서로 다릅니다";
+  $("account-pnl").textContent = signedWon(t.pnl);
+  $("account-pnl").className = `stat-value ${Number(t.pnl) > 0 ? "buy" : Number(t.pnl) < 0 ? "sell" : ""}`;
+  $("account-return").textContent = `평가수익률 ${rate(t.pnl_pct)}`;
+  $("account-cash-values").replaceChildren(...[["D+1 예수금", t.cash_d1], ["D+2 예수금", t.cash_d2], ["주문가능금액", t.orderable_cash]].map(([label, value]) => h("div", {}, h("dt", {}, label), h("dd", {}, won(value)))));
+  $("holdings-description").textContent = "증권사 잔고 조회에 포함된 가격과 평가금액입니다.";
+  $("account-rows").replaceChildren(...data.holdings.map((row) => h("tr", {},
+    h("td", { class: "cell-primary", "data-label": "종목" }, h("span", { class: "sym" }, row.name), h("span", { class: "sym-label" }, row.symbol)),
+    h("td", { class: "num", "data-label": "보유 수량" }, `${qty(row.qty)}주`),
+    h("td", { class: "num", "data-label": "평균 매입가" }, won(row.avg_price)),
+    h("td", { class: "num", "data-label": "현재가" }, won(row.price)),
+    h("td", { class: "num cell-wide", "data-label": "평가금액" }, won(row.value)),
+    h("td", { class: "num", "data-label": "평가손익" }, signedWon(row.pnl)),
+    h("td", { class: "num", "data-label": "수익률" }, rate(row.pnl_pct)),
+  )));
+  $("account-no-holdings").hidden = data.holdings.length !== 0;
+  $("account-notes").replaceChildren(...(data.notes || []).map(note => h("div", { class: "callout info" }, note)));
+}
+
+// ---------------------------------------------------------------- 비중 · 현금 편집
+
+function preferencesOnly(p) {
+  return { weights: { ...p.weights }, cash_usage: { ...p.cash_usage }, buy_limit: p.buy_limit ?? null };
+}
+
+function setEditorPreferences(preferences) {
+  state.preferences = preferencesOnly(preferences);
+  $("weight-inputs").replaceChildren(...Object.entries(preferences.weights).map(([symbol, value], i) => {
+    const name = state.plan?.rows.find((row) => row.symbol === symbol)?.label;
+    const id = `target-weight-${i}`;
+    return h("label", { class: "weight-field", for: id },
+      h("span", { class: "weight-symbol" }, symbol),
+      h("span", { class: "weight-description" }, name || "목표 비중"),
+      h("span", { class: "percent-input" },
+        h("input", { id, type: "number", min: "0", max: "100", step: "0.01", inputmode: "decimal", value, "data-symbol": symbol, "aria-label": `${symbol} 목표 비중 (%)` }),
+        h("span", { "aria-hidden": "true" }, "%")));
+  }));
+  $("cash-mode").value = preferences.cash_usage.mode;
+  $("cash-value").value = preferences.cash_usage.value;
+  $("buy-limit").value = preferences.buy_limit ?? "";
+  updateEditor();
+}
+
+function draftPreferences() {
+  const weights = {};
+  let sum = 0;
+  for (const input of $("weight-inputs").querySelectorAll("input[data-symbol]")) {
+    const value = input.value.trim();
+    if (!value || !Number.isFinite(Number(value)) || Number(value) < 0 || Number(value) > 100)
+      throw new Error(`${input.dataset.symbol} 비중을 0~100%로 입력해 주세요.`);
+    weights[input.dataset.symbol] = value;
+    sum += Number(value);
+  }
+  if (!Object.keys(weights).length) throw new Error("목표 비중을 불러오는 중입니다.");
+  if (sum > 100 + 1e-9) throw new Error(`비중 합계가 ${sum.toFixed(2)}%입니다. 100% 이하로 맞춰 주세요.`);
+  const mode = $("cash-mode").value;
+  const value = mode === "all" ? "0" : $("cash-value").value.trim();
+  if (!value || !Number.isFinite(Number(value)) || Number(value) < 0)
+    throw new Error("사용할 현금을 0 이상으로 입력해 주세요.");
+  if (mode === "percent" && Number(value) > 100) throw new Error("현금 사용 비율은 100% 이하여야 합니다.");
+  const limit = $("buy-limit").value.trim();
+  if (limit && (!Number.isFinite(Number(limit)) || Number(limit) < 0)) {
+    throw new Error("총매수 한도를 0 이상으로 입력해 주세요.");
+  }
+  const available = state.plan?.account_cash;
+  if (!(limit && Number(limit) === 0) && mode === "amount" && available != null && Number(value) > Number(available))
+    throw new Error(`사용 금액은 조회한 현금 ${usd(available)} 이하여야 합니다.`);
+  return { weights, cash_usage: { mode, value }, buy_limit: limit || null };
+}
+
+function updateEditor(message) {
+  const locked = state.busy || state.loading || Boolean(state.execId);
+  $("editor-fields").disabled = locked;
+  $("editor-execution-link").hidden = !(state.busy || state.execId);
+  $("no-sell").disabled = state.busy || state.loading;
+  const mode = $("cash-mode").value;
+  $("cash-value-field").hidden = mode === "all";
+  $("cash-value-label").textContent = mode === "percent" ? "사용 비율 (%)" : "사용 금액 (USD)";
+  $("cash-value").max = mode === "percent" ? "100" : "";
+  const sum = [...$("weight-inputs").querySelectorAll("input")].reduce((total, input) => total + (Number(input.value) || 0), 0);
+  $("weight-total").textContent = `${sum.toFixed(2)}%`;
+  $("target-cash-weight").textContent = `${Math.max(0, 100 - sum).toFixed(2)}%`;
+  let draft;
+  let error;
+  try { draft = draftPreferences(); } catch (e) { error = e.message; }
+  $("compare-preferences").disabled = locked || Boolean(error);
+  $("save-preferences").disabled = locked || Boolean(error);
+  const el = $("editor-message");
+  el.classList.toggle("invalid", Boolean(error));
+  el.textContent = message || error || (state.busy || state.execId ? "진행 중이거나 확인이 필요한 주문 기록이 있습니다. 아래 ‘실행 결과 보기’에서 상태를 확인해 주세요."
+    : state.loading ? "잔고와 시세로 다시 비교하는 중…"
+    : state.dirty ? "설정이 바뀌었습니다. 다시 비교해야 이 설정으로 주문할 수 있습니다."
+    : "비교 결과에 적용된 설정입니다. 저장하면 다음에 열 때도 사용합니다.");
+  const available = state.plan?.account_cash;
+  if (draft && ((draft.buy_limit != null && Number(draft.buy_limit) === 0)
+      || (draft.cash_usage.mode !== "all" && Number(draft.cash_usage.value) === 0))) {
+    $("cash-preview").textContent = "매도대금만 사용합니다.";
+  } else if (available != null && draft) {
+    const amount = draft.cash_usage.mode === "all" ? Number(available)
+      : draft.cash_usage.mode === "amount" ? Math.floor((Number(draft.cash_usage.value) + 1e-10) * 100) / 100
+      : Math.floor((Number(available) * Number(draft.cash_usage.value) / 100 + 1e-10) * 100) / 100;
+    $("cash-preview").textContent = `조회 현금 ${usd(available)} · 사용할 한도 ${usd(amount)} · 별도 보유 ${usd(Number(available) - amount)}`;
+  } else {
+    $("cash-preview").textContent = "사용 한도는 다시 비교할 때 조회한 현금으로 확정합니다.";
+  }
+}
+
+function markEditorChanged() {
+  state.dirty = true;
+  state.planAt = 0;
+  $("confirm-go").disabled = true;
+  updateEditor();
+  updateActionBar();
+}
+
+async function initializePreferences() {
+  let preferences;
+  try {
+    preferences = await api("GET", "/api/preferences");
+  } catch (e) {
+    if (!e.data?.defaults) throw e;
+    preferences = { ...e.data.defaults, defaults: e.data.defaults };
+    showAlert(`${e.message} 초기 설정을 불러왔습니다. 원하는 값을 저장해 복구할 수 있습니다.`);
+  }
+  state.savedPreferences = preferencesOnly(preferences);
+  state.defaultPreferences = preferences.defaults;
+  setEditorPreferences(preferences);
+  $("plan-view").hidden = false;
+}
+
+async function savePreferences() {
+  if (state.busy || state.loading || state.execId) return;
+  let draft;
+  try { draft = draftPreferences(); } catch (e) { updateEditor(e.message); return; }
+  state.loading = true;
+  state.dirty = true;
+  state.planAt = 0;
+  updateEditor("설정을 저장하는 중…");
+  updateActionBar();
+  try {
+    const saved = await api("POST", "/api/preferences", draft);
+    state.savedPreferences = preferencesOnly(saved);
+    state.loading = false;
+    await loadPlan();
+  } catch (e) {
+    showAlert(e.message);
+    if (e.data?.execution) restoreExecution(e.data.execution);
+  } finally {
+    state.loading = false;
+    updateEditor();
+    updateActionBar();
+  }
+}
+
+const ENV = {
+  real: { badge: "실전투자", banner: (a) => `실전투자 계좌 ${a} · 실제 돈으로 주문됩니다.` },
+  mock: { badge: "모의투자", banner: (a) => `모의투자 계좌 ${a} · 모의 주문입니다.` },
+  demo: { badge: "데모", banner: () => "데모 계좌 · 가짜 데이터라서 실제 주문은 나가지 않습니다." },
+};
+
+function renderHeader(env, account, marketNote) {
+  if (state.view !== "us") return;
+  const badge = $("env-badge");
+  if (env) {
+    badge.textContent = ENV[env].badge;
+    badge.className = `badge ${env}`;
+    badge.hidden = false;
+    $("account").textContent = env === "demo" ? "" : account || "";
+  }
+  const m = $("market");
+  m.hidden = false;
+  m.className = `market ${marketNote ? "closed" : "open"}`;
+  $("market-text").textContent = marketNote ? "정규장 시간 외" : "정규장 시간대 · 휴장일 별도 확인";
+  m.title = marketNote || "뉴욕 09:30~16:00 (휴장일은 판단하지 않습니다)";
+}
+
+// ---------------------------------------------------------------- 시작
+
+async function boot() {
+  showAlert(null);
+  setLoading("계좌를 불러오는 중…");
+  $("setup").hidden = true;
+  try {
+    const s = await api("GET", "/api/status");
+    state.status = s;
+    renderHeader(s.env, s.account, s.market_note);
+    if (s.portfolio_name) $("portfolio-name").textContent = s.portfolio_name;
+    if (s.setup_error) {
+      setLoading(null);
+      $("setup-error").textContent = s.setup_error;
+      $("setup").hidden = false;
+      return;
+    }
+    if (s.targets_error) {
+      setLoading(null);
+      showAlert(`${s.targets_file} 오류: ${s.targets_error}`);
+      return;
+    }
+    await initializePreferences();
+    if (s.active_execution) {
+      restoreExecution(s.active_execution);
+      setLoading(null);
+      loadOrders();
+      return;
+    }
+    await loadPlan();
+    loadOrders();
+  } catch (e) {
+    setLoading(null);
+    showAlert(e.message);
+  }
+}
+
+// ---------------------------------------------------------------- 계획
+
+async function loadPlan() {
+  if (state.busy || state.loading) return;
+  let draft;
+  try { draft = draftPreferences(); } catch (e) { updateEditor(e.message); return; }
+  state.loading = true;
+  updateEditor("잔고와 시세로 다시 비교하는 중…");
+  updateActionBar();
+  showAlert(null);
+  setLoading(state.plan ? null : "잔고와 시세를 조회하고 계산하는 중…");
+  const btn = $("refresh");
+  btn.disabled = true;
+  btn.textContent = "계산 중…";
+  try {
+    const p = await api("POST", "/api/plan", { no_sell: $("no-sell").checked, ...draft });
+    state.plan = p;
+    state.dirty = false;
+    state.planAt = Date.now();
+    $("exec").hidden = true;
+    renderHeader(p.env, p.account, p.market_note);
+    renderPlan(p);
+  } catch (e) {
+    state.planAt = 0;
+    showAlert(e.message);
+    if (e.data?.execution) restoreExecution(e.data.execution);
+  } finally {
+    state.loading = false;
+    setLoading(null);
+    btn.disabled = state.busy;
+    btn.textContent = "다시 계산";
+    updateEditor();
+    updateActionBar();
+  }
+}
+
+function renderPlan(p) {
+  $("plan-view").hidden = false;
+  $("no-sell").checked = !p.allow_sell;
+  $("plan-meta").textContent = state.execId
+    ? "확인한 계획의 주문 진행 상황을 보여드립니다."
+    : `${clock(new Date(state.planAt))} 조회 · 미국주식 · USD 기준`;
+
+  $("stat-total").textContent = usd(p.total_value);
+  $("stat-total-sub").textContent = Number(p.reserved_cash) > 0 ? `별도 보유 현금 ${usd(p.reserved_cash)} 제외` : "목표 종목 평가액 + 사용할 현금";
+  $("stat-cash").textContent = usd(p.account_cash ?? p.cash);
+  const cashBasis = p.sale_proceeds_only ? "매도대금만 사용" : `현재 현금 사용 한도 ${usd(p.cash)}`;
+  $("stat-cash-sub").textContent = `${cashBasis} · 거래 후 총현금 예상 ${usd(p.account_est_cash_after ?? p.est_cash_after)}`;
+  if (p.preferences) setEditorPreferences(p.preferences);
+  setStat("sell", p.sell_amount, p.sell_count, p.allow_sell ? null : "매도 제외 모드");
+  setStat("buy", p.buy_amount, p.buy_count);
+
+  renderRows(p);
+  renderComparison(p);
+  renderNotices(p);
+  renderSettings(p.settings);
+  updateActionBar();
+}
+
+function renderComparison(p) {
+  const rows = p.rows.map((r) => ({
+    symbol: r.symbol, label: r.label, current: r.current_weight, target: r.target_weight, after: r.post_weight,
+  }));
+  rows.push({ symbol: "USD", label: "대상 내 현금", current: p.cash_weight, target: p.cash_target_weight, after: p.est_cash_after_weight });
+  renderAllocationRows(rows, $("allocation-chart"));
+  const before = Math.max(...rows.map((r) => Math.abs(r.current - r.target)));
+  const after = Math.max(...rows.map((r) => Math.abs(r.after - r.target)));
+  $("drift-before").textContent = `${(before * 100).toFixed(2)}%p`;
+  $("drift-after").textContent = `${(after * 100).toFixed(2)}%p`;
+  $("estimated-fees").textContent = usd((p.buy_amount + p.sell_amount) * p.settings.fee_rate);
+  $("trade-count").textContent = `${p.buy_count + p.sell_count}종목`;
+}
+
+function renderAllocationRows(rows, container) {
+  const scale = Math.max(0.01, ...rows.flatMap((r) => [r.current, r.target, r.after]));
+  container.replaceChildren(...rows.map((r) => h(
+    "div", { class: "allocation-row" },
+    h("div", { class: "allocation-label" },
+      h("span", { class: "allocation-symbol" }, r.symbol),
+      h("span", { class: "allocation-name" }, r.label)),
+    h("div", { class: "allocation-series" },
+      ...[["current", "현재"], ["target", "목표"], ["after", "예상"]].map(([key, label]) => h(
+        "div", { class: "allocation-series-row", "aria-label": `${r.symbol} ${label} 비중 ${pct(r[key])}` },
+        h("span", { class: "series-label" }, label),
+        h("div", { class: "allocation-track", "aria-hidden": "true" },
+          h("span", { class: `allocation-fill ${key}`, style: { width: `${Math.max(0, r[key]) / scale * 100}%` } })),
+        h("span", { class: "allocation-value" }, pct(r[key])),
+      )),
+    ),
+  )));
+}
+
+function setStat(kind, amount, count, override) {
+  const v = $(`stat-${kind}`);
+  v.textContent = count ? usd(amount) : "없음";
+  v.className = `stat-value ${count ? kind : "zero"}`;
+  $(`stat-${kind}-sub`).textContent = override || (count ? `${count}건 · 지정가 기준` : "거래할 종목 없음");
+}
+
+function renderRows(p) {
+  renderOrderRows(p.rows, $("plan-rows"), usd);
+  renderBuyExclusions("plan-excluded-buys", p.excluded_buys);
+}
+
+function buyExclusionText(rows) {
+  return rows?.length ? `매수 제외 ${rows.map(row => `${row.symbol} ${qty(row.qty)}주`).join(" · ")}` : "";
+}
+
+function renderBuyExclusions(id, rows) {
+  const note = $(id);
+  const text = buyExclusionText(rows);
+  note.textContent = text ? `예상 ${text}` : "";
+  note.hidden = !text;
+}
+
+function renderOrderRows(rows, body, money) {
+  const scale = Math.max(0.1, ...rows.flatMap((r) => [r.current_weight, r.target_weight, r.post_weight])) * 1.12;
+  const w = (x) => `${Math.min(100, (x / scale) * 100)}%`;
+  body.replaceChildren(
+    ...rows.map((r) => {
+      const drift = r.current_weight - r.target_weight;
+      const postDrift = r.post_weight - r.target_weight;
+      const trade =
+        r.trade_qty > 0
+          ? h("span", { class: "tag buy" }, `매수 ${qty(r.trade_qty)}`)
+          : r.trade_qty < 0
+            ? h("span", { class: "tag sell" }, `매도 ${qty(-r.trade_qty)}`)
+            : h("span", { class: "faint" }, "—");
+      return h(
+        "tr",
+        {},
+        h("td", { class: "cell-primary", "data-label": "종목" }, h("span", { class: "sym" }, r.symbol), r.label ? h("span", { class: "sym-label" }, r.label) : null),
+        h("td", { class: "num", "data-label": "현재가" }, money(r.price)),
+        h("td", { class: "num", "data-label": "보유 수량" }, `${qty(r.qty)}주`, h("span", { class: "sym-label" }, `목표 ${qty(r.target_qty)}주`)),
+        h(
+          "td",
+          { class: "weight-col cell-wide", "data-label": "현재 / 목표 비중" },
+          h(
+            "div",
+            { class: "wbar", title: `현재 ${pct(r.current_weight)} · 목표 ${pct(r.target_weight)}` },
+            h("div", { class: "wbar-fill", style: { width: w(r.current_weight) } }),
+            h("div", { class: "wbar-target", style: { left: w(r.target_weight) } }),
+          ),
+          h(
+            "div",
+            { class: "wtext" },
+            h("span", {}, pct(r.current_weight)),
+            h("span", { class: "muted" }, `목표 ${pct(r.target_weight)}`),
+            h("span", { class: `delta ${deltaClass(-drift)}` }, pp(drift)),
+          ),
+        ),
+        h("td", { "data-label": "주문 수량" }, trade, r.note ? h("span", { class: "row-note" }, r.note) : null),
+        h("td", { class: "num", "data-label": "주문 지정가" }, r.trade_qty && r.limit_price != null ? money(r.limit_price) : "—"),
+        h("td", { class: "num", "data-label": "예상 거래금액" }, r.trade_qty ? money(r.trade_amount) : ""),
+        h(
+          "td",
+          { class: "num cell-wide", "data-label": "거래 후 비중" },
+          h("div", {}, pct(r.post_weight)),
+          h("div", { class: "small faint" }, `${qty(r.qty + r.trade_qty)}주 · ${pp(postDrift)}`),
+        ),
+      );
+    }),
+  );
+}
+
+// 목표보다 적으면(사야 하면) 빨강, 많으면(팔아야 하면) 파랑
+function deltaClass(x) {
+  if (Math.abs(x) < 0.00005) return "zero";
+  return x > 0 ? "up" : "down";
+}
+
+function renderNotices(p) {
+  const items = [];
+  if (p.blocking_orders?.length) {
+    items.push(
+      h(
+        "div",
+        { class: "callout danger" },
+        h("div", { class: "callout-title" }, "리밸런싱 대상 종목에 미체결 주문이 있어서 주문할 수 없습니다."),
+        h("div", {}, "중복 주문을 막기 위해서입니다. HTS/MTS에서 정리한 뒤 다시 계산하세요."),
+        ordersTable(p.blocking_orders),
+      ),
+    );
+  }
+  if (p.market_note) items.push(h("div", { class: "callout warn" }, p.market_note));
+  for (const w of p.warnings) items.push(h("div", { class: "callout warn" }, w));
+  if (p.ignored.length) {
+    const list = p.ignored.map((x) => `${x.symbol} ${qty(x.qty)}주 (${usd(x.value)})`).join(", ");
+    const how =
+      p.settings.unmanaged === "ignore"
+        ? "현재 목표 목록에 없어 계산과 주문에서 제외했습니다."
+        : "";
+    items.push(h("div", { class: "callout info" }, h("b", {}, "목표에 없는 보유 종목: "), list, ". ", how));
+  }
+  if (p.cash_note) items.push(h("div", { class: "callout info" }, h("b", {}, "현금: "), p.cash_note));
+  $("notices").replaceChildren(...items);
+}
+
+function renderSettings(s) {
+  const parts = [
+    `지정가 현재가 ±${s.limit_offset_pct}%`,
+    `예상 수수료 ${(s.fee_rate * 100).toFixed(2)}%`,
+    s.band_pct ? `허용 범위 ${s.band_pct}%p` : null,
+    s.min_trade_usd ? `최소 거래 ${usd(s.min_trade_usd)}` : null,
+    s.cash_buffer_usd ? `남길 현금 ${usd(s.cash_buffer_usd)}` : null,
+    `현금 기준 ${s.cash_source === "usd" ? "USD만" : "USD + 원화 환전분"}`,
+  ].filter(Boolean);
+  $("settings-note").textContent = `${parts.join(" · ")} · 목표 비중과 사용할 현금은 위 설정에서 바꿀 수 있습니다.`;
+}
+
+function planAgeSeconds() {
+  return (Date.now() - state.planAt) / 1000;
+}
+
+function updateActionBar() {
+  const p = state.plan;
+  const bar = $("action-bar");
+  const btn = $("execute");
+  if (!p || state.busy || state.execId || state.loading) {
+    bar.hidden = true;
+    return;
+  }
+  bar.hidden = false;
+  const left = Math.max(0, Math.floor(p.ttl_seconds - planAgeSeconds()));
+  btn.classList.toggle("danger", p.env === "real");
+  btn.classList.toggle("primary", p.env !== "real");
+
+  if (state.dirty) {
+    $("action-title").textContent = "편집한 설정으로 다시 비교해 주세요.";
+    $("action-sub").textContent = "현재 비교표는 이전 설정의 결과입니다. 입력을 바꾼 뒤에는 바로 주문할 수 없습니다.";
+    btn.disabled = true;
+    return;
+  }
+
+  if (!p.has_trades) {
+    $("action-title").textContent = "현재 조건에서 주문할 내역이 없습니다.";
+    $("action-sub").textContent = "";
+    btn.disabled = true;
+    return;
+  }
+  $("action-title").textContent = [
+    p.sell_count ? `매도 ${p.sell_count}건` : null,
+    p.buy_count ? `매수 ${p.buy_count}건` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ") + "을 지정가로 주문합니다";
+
+  if (p.blocking_orders?.length) {
+    $("action-sub").textContent = "미체결 주문을 정리한 뒤 다시 계산하세요.";
+    btn.disabled = true;
+  } else if (left <= 0) {
+    $("action-sub").textContent = "계산한 지 5분이 지났습니다. 시세가 바뀌었을 수 있으니 다시 계산하세요.";
+    btn.disabled = true;
+  } else {
+    const m = Math.floor(left / 60);
+    const s = String(left % 60).padStart(2, "0");
+    $("action-sub").textContent = `이 계획으로 ${m}:${s} 안에 주문할 수 있습니다.`;
+    btn.disabled = false;
+  }
+}
+
+// ---------------------------------------------------------------- 미체결 주문
+
+function ordersTable(orders, money = usd, management = null) {
+  const headers = ["주문번호", "구분", "종목", "주문", "체결", "미체결", "주문가"];
+  if (management) headers.push("주문 관리");
+  return h(
+    "div",
+    { class: "table-wrap" },
+    h(
+      "table",
+      { class: "grid compact responsive-grid" },
+      h(
+        "thead",
+        {},
+        h(
+          "tr",
+          {},
+          headers.map((t, i) =>
+            h("th", { class: i >= 3 ? "num" : null }, t),
+          ),
+        ),
+      ),
+      h(
+        "tbody",
+        {},
+        orders.map((o) =>
+          h(
+            "tr",
+            {},
+            h("td", { "data-label": "주문번호" }, o.order_no),
+            h("td", { "data-label": "구분" }, h("span", { class: `tag ${o.side}` }, sideText(o.side))),
+            h("td", { class: "sym cell-primary", "data-label": "종목" }, o.symbol),
+            h("td", { class: "num", "data-label": "주문 수량" }, qty(o.qty)),
+            h("td", { class: "num", "data-label": "체결 수량" }, qty(o.filled_qty)),
+            h("td", { class: "num", "data-label": "미체결 수량" }, qty(o.remaining_qty)),
+            h("td", { class: "num", "data-label": "주문가" }, money(o.price)),
+            management ? h("td", { class: "cell-wide", "data-label": "주문 관리" },
+              h("div", { class: "open-order-actions" },
+                Number(o.price) > 0 ? h("button", { type: "button", class: "btn small", "aria-label": `${o.symbol} 가격 정정`,
+                  onclick: () => openOrderChange(management, o, "amend", money) }, "가격 정정") : null,
+                h("button", { type: "button", class: "btn small", "aria-label": `${o.symbol} 잔량 취소`,
+                  onclick: () => openOrderChange(management, o, "cancel", money) }, "잔량 취소"),
+              )) : null,
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+function openOrderChange(management, order, action, money) {
+  const dialog = $("order-change-dialog");
+  const price = $("order-change-price");
+  const submit = $("order-change-submit");
+  const close = $("order-change-close");
+  const status = $("order-change-status");
+  const estimate = $("order-change-estimate");
+  const amend = action === "amend";
+  const label = amend ? "가격 정정" : "잔량 취소";
+  const route = `/api/${management.kind}/orders/change`;
+  let busy = false;
+  let finished = false;
+  $("order-change-title").textContent = label;
+  $("order-change-details").textContent = `${management.account} · ${order.name || order.symbol} · ${sideText(order.side)} 미체결 ${qty(order.remaining_qty)}주`;
+  $("order-change-original-price").textContent = `주문번호 ${order.order_no} · 기존 주문가 ${money(order.price)}`;
+  $("order-change-price-field").hidden = !amend;
+  price.value = amend ? String(order.price) : "";
+  status.textContent = "";
+  status.className = "small";
+  submit.textContent = `${label} 접수`;
+  submit.disabled = amend;
+  close.disabled = false;
+  close.onclick = () => dialog.close();
+  dialog.oncancel = event => { if (busy) event.preventDefault(); };
+  const validPrice = () => !amend || (Number(price.value) > 0 && Number(price.value) !== Number(order.price));
+  price.oninput = () => {
+    submit.disabled = busy || finished || !validPrice();
+    estimate.hidden = !amend || !validPrice();
+    estimate.textContent = estimate.hidden ? "" : `정정 후 잔량 주문금액 ${money(Number(price.value) * Number(order.remaining_qty))} · 수수료 제외`;
+  };
+  price.oninput();
+  submit.onclick = async () => {
+    if (busy || finished || !validPrice()) return;
+    busy = true;
+    price.disabled = close.disabled = submit.disabled = true;
+    status.textContent = "한투에서 현재 잔량을 확인하는 중…";
+    let submitting = false;
+    try {
+      const { ticket_id } = await api("POST", `${route}/prepare`, {
+        action, order_no: order.order_no, symbol: order.symbol, date: order.date,
+        remaining_qty: order.remaining_qty, old_price: order.price, ...(amend ? { price: price.value } : {}),
+      });
+      submitting = true;
+      const result = await api("POST", `${route}/execute`, { ticket_id, confirm: true });
+      finished = result.state !== "rejected";
+      status.textContent = result.message;
+      status.className = result.state === "accepted" ? "callout info" : "callout warn";
+    } catch (error) {
+      finished = submitting && (!error.status || error.status >= 500);
+      status.textContent = finished ? "접수 여부를 확인하지 못했습니다. 미체결 목록과 주문 내역을 확인해 주세요." : error.message;
+      status.className = "callout warn";
+    } finally {
+      busy = false;
+      close.disabled = false;
+      price.disabled = finished;
+      submit.disabled = finished || !validPrice();
+      management.refresh();
+    }
+  };
+  price.disabled = false;
+  dialog.showModal();
+  if (amend) price.focus();
+}
+
+async function loadOrders() {
+  const box = $("orders");
+  const btn = $("orders-refresh");
+  btn.disabled = true;
+  try {
+    const { orders, account, management_enabled } = await api("GET", "/api/orders");
+    const management = management_enabled ? { kind: "us", account, refresh: loadOrders } : null;
+    box.replaceChildren(orders.length ? ordersTable(orders, usd, management) : h("div", { class: "empty" }, "미체결 주문이 없습니다."));
+  } catch (e) {
+    box.replaceChildren(h("div", { class: "empty" }, `조회하지 못했습니다: ${e.message}`));
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// ---------------------------------------------------------------- 확인 창
+
+function openConfirm() {
+  const p = state.plan;
+  if (!p || !p.has_trades || state.busy || state.execId || state.loading || state.dirty || planAgeSeconds() >= p.ttl_seconds || p.blocking_orders?.length) return;
+  const env = $("confirm-env");
+  env.className = `env-banner ${p.env}`;
+  env.textContent = ENV[p.env].banner(p.account);
+
+  const market = $("confirm-market");
+  market.hidden = !p.market_note;
+  market.textContent = p.market_note || "";
+
+  $("confirm-summary").textContent = [
+    p.sell_count ? `매도 ${p.sell_count}건 ${usd(p.sell_amount)}` : null,
+    p.buy_count ? `매수 ${p.buy_count}건 ${usd(p.buy_amount)}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ") + " (지정가 기준, 수수료 제외)";
+  const buyLimit = p.buy_limit == null ? "" : ` 총매수 한도 ${usd(p.buy_limit)} (예상 수수료 포함).`;
+  $("confirm-cash").textContent = p.sale_proceeds_only ? `이번 주문은 매도대금만 사용합니다. 별도 보유 현금 ${usd(p.reserved_cash || 0)}은 매수에서 제외합니다.${buyLimit}`
+    : `현재 현금 중 ${usd(p.cash)}까지 사용합니다. 별도 보유 현금 ${usd(p.reserved_cash || 0)}은 매수에서 제외합니다. 매도대금은 매수에 사용할 수 있습니다.${buyLimit}`;
+  renderBuyExclusions("confirm-excluded-buys", p.excluded_buys);
+
+  const rows = [...p.rows.filter((r) => r.trade_qty < 0), ...p.rows.filter((r) => r.trade_qty > 0)];
+  $("confirm-orders").replaceChildren(
+    ...rows.map((r) =>
+      h(
+        "tr",
+        {},
+        h("td", { "data-label": "구분" }, h("span", { class: `tag ${r.side}` }, sideText(r.side))),
+        h("td", { class: "sym cell-primary", "data-label": "종목" }, r.symbol),
+        h("td", { class: "num", "data-label": "수량" }, `${qty(Math.abs(r.trade_qty))}주`),
+        h("td", { class: "num", "data-label": "지정가" }, usd(r.limit_price)),
+        h("td", { class: "num", "data-label": "금액" }, usd(r.trade_amount)),
+      ),
+    ),
+  );
+
+  const go = $("confirm-go");
+  go.className = `btn ${p.env === "real" ? "danger" : "primary"}`;
+  go.textContent = p.env === "real" ? "실제 주문 넣기" : "주문 넣기";
+  go.disabled = true;
+  const input = $("confirm-input");
+  input.value = "";
+  $("confirm-followup").textContent = p.sell_count && p.buy_count && p.env !== "demo"
+    ? "매도가 전량 체결되고 대금이 주문가능금액에 반영되면, 확인한 수량과 지정가 안에서 가능한 만큼 한 번 주문합니다. 부족한 수량은 결과에 표시하고 종료합니다."
+    : "주문가능금액을 다시 확인한 뒤 매수합니다. 현금이 부족하면 매수 수량이 줄어들 수 있습니다.";
+  $("confirm").showModal();
+  input.focus();
+}
+
+function confirmReady() {
+  return !state.dirty && !state.loading && !state.busy && !state.execId
+    && state.plan && planAgeSeconds() < state.plan.ttl_seconds
+    && $("confirm-input").value.trim().toLowerCase() === "yes";
+}
+
+function submitConfirm() {
+  if (!confirmReady()) return;
+  const text = $("confirm-input").value;
+  $("confirm").close();
+  runExecution(text);
+}
+
+// ---------------------------------------------------------------- 주문 진행
+
+function setBusy(on) {
+  state.busy = on;
+  $("refresh").disabled = on;
+  $("no-sell").disabled = on;
+  updateEditor();
+  updateActionBar();
+}
+
+function setStep(step, st, detail) {
+  const li = document.querySelector(`.stepper [data-step="${step}"]`);
+  li.dataset.state = st;
+  li.querySelector(".step-detail").textContent = detail || "";
+}
+
+function addResults(results) {
+  if (!results.length) return;
+  state.results.push(...results);
+  const table = $("exec-results");
+  table.hidden = false;
+  table.tBodies[0].append(
+    ...results.map((r) =>
+      h(
+        "tr",
+        {},
+        h("td", { "data-label": "구분" }, h("span", { class: `tag ${r.side}` }, sideText(r.side))),
+        h("td", { class: "sym cell-primary", "data-label": "종목" }, r.symbol),
+        h("td", { class: "num", "data-label": "수량" }, `${qty(r.qty)}주`),
+        h("td", { class: "num", "data-label": "지정가" }, usd(r.limit_price)),
+        h("td", { "data-label": "접수 결과" }, h("span", { class: `tag ${r.ok ? "ok" : "fail"}` }, r.ok ? "접수" : "실패")),
+        h("td", { class: `result-message cell-wide ${r.ok ? "" : "muted"}`, "data-label": r.ok ? "주문번호" : "안내" }, r.ok ? r.order_no : r.message),
+      ),
+    ),
+  );
+}
+
+function setChoices(...nodes) {
+  $("exec-choices").replaceChildren(...nodes);
+}
+
+function resetExecCard(p) {
+  state.results = [];
+  $("exec").hidden = false;
+  $("exec-env").textContent = ENV[p.env].banner(p.account);
+  $("exec-results").hidden = true;
+  $("exec-results").tBodies[0].replaceChildren();
+  $("exec-done").hidden = true;
+  $("exec-summary").hidden = true;
+  setChoices();
+  for (const s of ["sell", "wait", "buy"]) setStep(s, "todo", "");
+  if (state.view === "us") $("exec").scrollIntoView({ block: "start", behavior: "smooth" });
+}
+
+function countOk(results) {
+  return results.filter((r) => r.ok).length;
+}
+
+function restoreExecution(ex) {
+  const p = { ...ex.plan, env: ex.env, account: ex.account, market_note: state.status?.market_note, blocking_orders: [] };
+  state.plan = p;
+  state.execId = ex.exec_id;
+  state.planAt = 0;
+  state.dirty = false;
+  setBusy(true);
+  renderHeader(ex.env, ex.account, p.market_note);
+  renderPlan(p);
+  resetExecCard(p);
+  addResults(ex.results || []);
+  const sells = state.results.filter((r) => r.side === "sell");
+  const buys = state.results.filter((r) => r.side === "buy");
+  setStep("sell", countOk(sells) ? "done" : "skip", sells.length ? `${countOk(sells)}건 접수 · ${sells.length - countOk(sells)}건 실패` : "매도 접수 기록 없음");
+  if (ex.state === "done") {
+    setStep("wait", ex.auto_sell_filled ? "done" : "skip",
+      ex.auto_sell_filled ? `매도 ${p.sell_count}건 전량 체결 확인` : "진행 기록 복원");
+    if (ex.auto_remaining?.length) {
+      setStep("buy", "warn", `${autoBuySummary(ex)} · ${ex.auto_status || "자동 매수 대기 종료"}`);
+    } else {
+      setStep("buy", countOk(buys) ? "done" : "skip", ex.auto_status || (countOk(buys) ? `${countOk(buys)}건 접수 기록` : "매수 접수 기록 없음"));
+    }
+    return finished(ex.log_path, ex.excluded_buys);
+  }
+  if (ex.state === "error" || ex.state === "interrupted") {
+    const message = ex.error?.message || ex.error || "처리가 중단되었습니다.";
+    const lastFailed = [...state.results].reverse().find(r => !r.ok);
+    const failure = ex.failure_phase || (lastFailed?.side === "sell" ? "sells" : lastFailed?.side === "buy" ? "buys" : ex.phase);
+    const rejected = ex.failure_kind === "rejected" || /\[APBK1664\]/.test(String(message));
+    const accepted = countOk(state.results);
+    setStep("wait", "skip", "진행하지 않았습니다.");
+    setStep("buy", "skip", "추가 주문을 보내지 않았습니다.");
+    if (failure === "sells") {
+      setStep("sell", "fail", rejected ? `증권사 주문 거부 · 접수 ${countOk(sells)}건` : "매도 단계 중단 · 접수 결과 확인 필요");
+    } else if (failure === "wait") {
+      setStep("wait", "warn", "매도 체결 상태를 확인하지 못했습니다.");
+    } else {
+      setStep("wait", sells.length ? "done" : "skip", sells.length ? "매수 단계로 진행한 기록" : "매도 없음");
+      setStep("buy", "fail", rejected ? `증권사 주문 거부 · 접수 ${countOk(buys)}건` : "매수 단계 중단 · 접수 결과 확인 필요");
+    }
+    $("exec-summary").hidden = false;
+    $("exec-summary").className = `execution-summary ${rejected ? "rejected" : "uncertain"}`;
+    $("exec-summary").replaceChildren(h("strong", {}, rejected && !accepted ? "주문이 접수되지 않았습니다" : `주문 진행이 중단되었습니다 · ${accepted}건 접수 기록`), h("p", {}, message));
+    const explanation = rejected && !accepted
+      ? "증권사가 주문을 거부해 후속 주문을 보내지 않았습니다. 확인 후 비교 화면으로 돌아갈 수 있습니다."
+      : accepted ? "접수된 주문은 그대로 남아 있습니다. 미체결 내역과 증권사 앱에서 결과를 확인해 주세요. 중단된 주문은 자동으로 다시 보내지 않습니다."
+      : "주문 접수 여부를 확정하지 못했습니다. 미체결 내역과 증권사 앱에서 확인해 주세요. 같은 주문을 자동으로 다시 보내지 않습니다.";
+    setChoices(
+      h("div", { class: "callout info" }, explanation),
+      h("div", { class: "choice-buttons exec-actions" },
+        h("button", { class: "btn", onclick: loadOrders }, "미체결 조회"),
+        h("button", { class: "btn primary", onclick: finishAndCompare }, "확인 후 비교로 돌아가기")),
+    );
+    return;
+  }
+  if (ex.auto_buy && ex.state === "awaiting_buys") return watchAutoBuys(ex);
+  setStep("wait", "warn", "진행 중인 주문 기록을 불러왔습니다.");
+  setChoices(
+    h("div", { class: "callout info" }, "화면을 다시 열어도 주문을 중복 전송하지 않습니다. 진행 상황을 확인한 뒤 이어서 진행하세요."),
+    h("div", { class: "choice-buttons" },
+      h("button", { class: "btn primary", onclick: resumeExecution }, "체결 확인 후 매수 이어가기"),
+      h("button", { class: "btn", onclick: finishWithoutBuys }, "추가 주문 없이 종료")),
+  );
+}
+
+async function recoverExecution() {
+  setChoices();
+  try {
+    let ex;
+    if (state.execId) {
+      ex = await api("GET", `/api/execute/${state.execId}`);
+    } else {
+      const status = await api("GET", "/api/status");
+      state.status = status;
+      ex = status.active_execution || status.latest_execution;
+      if (ex && ex.plan_id !== state.plan?.plan_id) ex = null;
+    }
+    if (!ex) throw new Error("진행 기록을 찾지 못했습니다. 한투 앱에서 주문 여부를 확인한 뒤 화면을 새로고침해 주세요.");
+    restoreExecution(ex);
+  } catch (e) {
+    showAlert(e.message);
+    setChoices(h("button", { class: "btn", onclick: recoverExecution }, "진행 상황 다시 확인"));
+  }
+}
+
+async function resumeExecution() {
+  setChoices();
+  try {
+    const ex = await api("GET", `/api/execute/${state.execId}`);
+    if (ex.state !== "awaiting_buys") return restoreExecution(ex);
+    if (ex.pending.length) return waitFills(WAIT_SECONDS);
+    setStep("wait", "done", "매도 미체결 없음 · 주문 가능 현금 확인 후 진행");
+    return placeBuys(false);
+  } catch (e) {
+    showAlert(e.message);
+    setChoices(h("button", { class: "btn", onclick: recoverExecution }, "진행 상황 확인"));
+  }
+}
+
+function uncertainExecution(e) {
+  showAlert(e.message);
+  if (e.data?.execution) return restoreExecution(e.data.execution);
+  setStep("buy", "warn", "응답을 확인하지 못했습니다. 주문을 다시 보내지 않고 처리 상태를 조회합니다.");
+  setChoices(h("button", { class: "btn", onclick: recoverExecution }, "진행 상황 확인"));
+}
+
+async function runExecution(confirmText) {
+  const p = state.plan;
+  showAlert(null);
+  setBusy(true);
+  resetExecCard(p);
+  setStep("sell", p.sell_count ? "active" : "skip", p.sell_count ? `${p.sell_count}건 주문 중…` : "매도할 종목 없음");
+
+  let r;
+  try {
+    r = await api("POST", "/api/execute", { plan_id: p.plan_id, confirm: confirmText, auto_buy: true, reuse_sale_proceeds: true });
+  } catch (e) {
+    if (e.data?.execution || !e.status || e.status >= 500) return uncertainExecution(e);
+    $("exec").hidden = true;
+    setBusy(false);
+    showAlert(e.message);
+    if (e.code === "stale_plan" || e.code === "open_orders") {
+      state.planAt = 0;
+      updateActionBar();
+    }
+    return;
+  }
+  state.execId = r.exec_id;
+  addResults(r.results);
+  if (p.sell_count) {
+    const ok = countOk(r.results);
+    setStep("sell", ok === r.results.length ? "done" : ok ? "warn" : "fail", `${r.results.length}건 중 ${ok}건 접수`);
+  }
+
+  if (r.auto_buy && r.state === "awaiting_buys") return watchAutoBuys(r);
+  if (r.next === "done") {
+    setStep("wait", "skip", "매수할 종목 없음");
+    setStep("buy", "skip", "매수할 종목 없음");
+    return finished(r.log_path, r.excluded_buys);
+  }
+  if (r.next === "buys") {
+    setStep("wait", "skip", p.sell_count ? "접수된 매도 없음" : "매도 없음");
+    return placeBuys(false);
+  }
+  return waitFills(WAIT_SECONDS);
+}
+
+function autoBuySummary(ex) {
+  const accepted = (ex.results || []).filter(r => r.side === "buy" && r.ok && r.order_no);
+  const summary = [`매수 ${qty(accepted.reduce((total, r) => total + r.qty, 0))}주 접수`];
+  if (ex.auto_remaining?.length) {
+    summary.push(`남은 수량 ${ex.auto_remaining.map(row => `${row.symbol} ${qty(row.qty)}주`).join(", ")}`);
+  }
+  return summary.join(" · ");
+}
+
+function renderAutoBuyProgress(ex) {
+  if (!ex.auto_sell_filled) {
+    setStep("wait", ex.auto_check_error ? "warn" : "active",
+      ex.auto_check_error ? "한투 체결 조회 지연 · 다시 확인 중" : "매도 전량 체결 대기 중");
+    setStep("buy", "todo", "매도 체결과 주문가능금액이 확인되면 자동 제출합니다.");
+    return;
+  }
+  setStep("wait", "done", `매도 ${ex.plan.sell_count}건 전량 체결 확인`);
+  const cash = ex.auto_cash;
+  const shortfall = cash && Number(cash.shortfall) > 0;
+  let detail = ex.auto_status || "주문가능금액 확인 중";
+  if (ex.auto_check_error) detail = "한투 매수 가능 여부 조회 지연 · 다시 확인 중";
+  else if (shortfall && !ex.auto_one_batch) {
+    detail = `주문가능금액 대기 · 필요 ${usd(cash.required)} · 사용 가능 ${usd(cash.available)} · 부족 ${usd(cash.shortfall)}`;
+  } else if (ex.auto_one_batch && cash) {
+    detail += ` · 현재 사용 가능 ${usd(cash.available)}`;
+  }
+  setStep("buy", shortfall || ex.auto_check_error ? "warn" : "active", `${autoBuySummary(ex)} · ${detail}`);
+}
+
+function reviewSaleProceeds(ex) {
+  const dialog = $("reuse-confirm");
+  const submit = $("reuse-go");
+  const back = $("reuse-back");
+  const error = $("reuse-error");
+  $("reuse-account").textContent = `${ex.env === "real" ? "실전투자" : "모의투자"} · ${ex.account}`;
+  $("reuse-orders").replaceChildren(...(ex.auto_remaining || []).map(row =>
+    h("li", {}, `${row.symbol} ${row.qty}주 · 지정가 ${usd(row.limit_price)}`)));
+  const retained = Number(ex.plan.reserved_cash || 0) + Number(ex.plan.settings?.cash_buffer_usd || 0);
+  $("reuse-description").textContent = `따로 남겨둘 현금 ${usd(retained)}을 제외하고, 한투의 해외주문가능금액을 반영합니다.`;
+  error.textContent = "";
+  submit.disabled = false;
+  back.disabled = false;
+  back.onclick = () => dialog.close();
+  dialog.oncancel = event => { if (submit.disabled) event.preventDefault(); };
+  submit.onclick = async () => {
+    submit.disabled = true;
+    back.disabled = true;
+    try {
+      const updated = await api("POST", `/api/execute/${ex.exec_id}/reuse-sale-proceeds`, { confirm: true });
+      dialog.close();
+      if (state.execId === ex.exec_id) restoreExecution(updated);
+    } catch (e) {
+      error.textContent = e.message;
+    } finally {
+      submit.disabled = false;
+      back.disabled = false;
+    }
+  };
+  dialog.showModal();
+}
+
+let autoWatchVersion = 0;
+async function watchAutoBuys(ex) {
+  const version = ++autoWatchVersion;
+  const id = ex.exec_id;
+  renderAutoBuyProgress(ex);
+  let canReuse;
+  const updateChoices = status => {
+    if (canReuse === status.can_reuse_sale_proceeds) return;
+    canReuse = status.can_reuse_sale_proceeds;
+    const buttons = [h("button", { class: "btn", onclick: finishWithoutBuys }, "자동 매수 대기 취소")];
+    if (canReuse) buttons.unshift(h("button", { class: "btn primary", onclick: () => reviewSaleProceeds(ex) }, "매도대금으로 매수 이어가기"));
+    setChoices(...buttons);
+  };
+  updateChoices({ ...ex, can_reuse_sale_proceeds: Boolean(ex.can_reuse_sale_proceeds) });
+  while (state.busy && state.execId === id && autoWatchVersion === version) {
+    await sleep(POLL_MS);
+    if (!state.busy || state.execId !== id || autoWatchVersion !== version) return;
+    try {
+      const status = await api("GET", `/api/execute/${id}`);
+      if (!state.busy || state.execId !== id || autoWatchVersion !== version) return;
+      if (status.state !== "awaiting_buys") return restoreExecution(status);
+      const newResults = status.results.slice(state.results.length);
+      addResults(newResults);
+      if (newResults.length) void loadOrders();
+      ex = status;
+      renderAutoBuyProgress(status);
+      updateChoices(status);
+    } catch (error) {
+      if (state.busy && autoWatchVersion === version) renderAutoBuyProgress({ ...ex, auto_check_error: true });
+    }
+  }
+}
+
+async function waitFills(seconds) {
+  setChoices();
+  const deadline = Date.now() + seconds * 1000;
+  setStep("wait", "active", "체결 확인 중…");
+  for (;;) {
+    let s;
+    try {
+      s = await api("GET", `/api/execute/${state.execId}`);
+    } catch (e) {
+      setStep("wait", "warn", `체결 조회 실패: ${e.message}`);
+      return setChoices(
+        h("button", { class: "btn", onclick: recoverExecution }, "진행 상황 확인"),
+        h("button", { class: "btn", onclick: finishWithoutBuys }, "추가 주문 없이 종료"),
+      );
+    }
+    if (s.state !== "awaiting_buys") return restoreExecution(s);
+    if (!s.pending.length) {
+      setStep("wait", "done", "매도가 모두 체결됐습니다");
+      return placeBuys(false);
+    }
+    const left = Math.ceil((deadline - Date.now()) / 1000);
+    if (left <= 0) {
+      setStep("wait", "warn", `${seconds}초 안에 매도 ${s.pending.length}건이 체결되지 않았습니다`);
+      return offerUnfilled(s.pending);
+    }
+    setStep("wait", "active", `미체결 ${s.pending.length}건 · 최대 ${left}초 더 기다립니다`);
+    await sleep(POLL_MS);
+  }
+}
+
+function offerUnfilled(pending) {
+  setChoices(
+    h(
+      "div",
+      { class: "choices" },
+      h(
+        "div",
+        { class: "callout warn" },
+        h("div", { class: "callout-title" }, "매도가 아직 다 체결되지 않았습니다."),
+        h(
+          "div",
+          {},
+          "매도 주문은 접수된 상태입니다. 지금 매수하면 현재 주문 가능한 현금 안에서만 사고, 모자란 만큼 매수 수량이 줄어듭니다.",
+        ),
+        pending?.length ? ordersTable(pending) : null,
+      ),
+      h(
+        "div",
+        { class: "choice-buttons" },
+        h("button", { class: "btn", onclick: () => waitFills(WAIT_SECONDS) }, `${WAIT_SECONDS}초 더 기다리기`),
+        h("button", { class: "btn primary", onclick: () => placeBuys(true) }, "지금 현금으로 매수 진행"),
+        h("button", { class: "btn", onclick: finishWithoutBuys }, "매수하지 않고 끝내기"),
+      ),
+    ),
+  );
+}
+
+async function placeBuys(proceedUnfilled) {
+  setChoices();
+  setStep("buy", "active", "주문 가능 현금을 다시 조회하고 매수 주문 중…");
+  let r;
+  try {
+    r = await api("POST", `/api/execute/${state.execId}/buys`, { proceed_unfilled: proceedUnfilled });
+  } catch (e) {
+    if (e.code === "unfilled") {
+      setStep("buy", "todo", "");
+      setStep("wait", "warn", e.message);
+      return offerUnfilled(e.data.pending);
+    }
+    return uncertainExecution(e);
+  }
+  addResults(r.results);
+  const parts = [`주문 가능 현금 ${usd(r.cash)}`];
+  for (const c of r.changes) parts.push(`${c.symbol} ${c.before}주 → ${c.after}주 (현금 부족)`);
+  if (!r.results.length) {
+    setStep("buy", "warn", `${parts[0]} · 현금이 부족해서 매수할 수 있는 종목이 없습니다`);
+  } else {
+    const ok = countOk(r.results);
+    parts.push(`${r.results.length}건 중 ${ok}건 접수`);
+    setStep("buy", ok === r.results.length ? (r.changes.length ? "warn" : "done") : ok ? "warn" : "fail", parts.join(" · "));
+  }
+  finished(r.log_path, r.excluded_buys);
+}
+
+async function finishWithoutBuys() {
+  setChoices();
+  try {
+    const r = await api("POST", `/api/execute/${state.execId}/finish`);
+    if (r.auto_buy) return restoreExecution(r);
+    setStep("buy", "skip", "추가 주문 없이 종료했습니다");
+    finished(r.log_path, r.excluded_buys);
+  } catch (e) {
+    showAlert(e.message);
+  }
+}
+
+async function finishAndCompare() {
+  setChoices(h("span", { class: "muted" }, "중단 기록을 정리하는 중…"));
+  try {
+    await api("POST", `/api/execute/${state.execId}/finish`);
+    setBusy(false);
+    closeExecution();
+  } catch (e) {
+    showAlert(e.message);
+    setChoices(h("button", { class: "btn", onclick: recoverExecution }, "진행 기록 다시 확인"));
+  }
+}
+
+function finished(logPath, excludedBuys) {
+  const ok = countOk(state.results);
+  const fail = state.results.length - ok;
+  const done = $("exec-done");
+  const excluded = buyExclusionText(excludedBuys);
+  done.hidden = false;
+  done.replaceChildren(
+    h(
+      "div",
+      { class: "done-box" },
+      h("div", {}, h("b", {}, `주문 접수 ${ok}건`), fail ? ` · 실패 ${fail}건` : ""),
+      excluded ? h("div", { class: "small" }, excluded) : null,
+      h(
+        "div",
+        { class: "muted small" },
+        "접수는 체결과 다릅니다. 체결 여부는 아래 미체결 주문이나 HTS/MTS에서 확인하세요. ",
+        "주문 기록: ",
+        h("code", {}, logPath),
+      ),
+      h(
+        "div",
+        { class: "choice-buttons" },
+        h("button", { class: "btn primary", onclick: closeExecution }, "다시 계산하기"),
+      ),
+    ),
+  );
+  // 완료된 실행 기록은 카드에 남기되, 편집 잠금에서는 해제합니다.
+  // 이전 계획은 이미 사용했으므로 새 잔고로 비교하기 전에는 다시 실행할 수 없습니다.
+  state.execId = null;
+  state.planAt = 0;
+  state.dirty = true;
+  setBusy(false);
+  updateEditor("주문 처리가 끝났습니다. 설정을 수정하고 새 잔고로 다시 비교할 수 있습니다.");
+  loadOrders();
+}
+
+function closeExecution() {
+  state.execId = null;
+  state.plan = null;
+  $("exec").hidden = true;
+  loadPlan();
+}
+
+// ---------------------------------------------------------------- 이벤트
+
+window.addEventListener("hashchange", setViewFromHash);
+$("logout").hidden = document.querySelector('meta[name="login-enabled"]')?.content !== "true";
+$("logout").addEventListener("click", async () => {
+  const button = $("logout");
+  clearPensionConnection();
+  button.disabled = true;
+  try {
+    await api("POST", "/auth/logout", {});
+    location.replace("/login");
+  } catch (e) {
+    if (e.code === "auth_required") location.replace("/login");
+    else { showAlert(e.message); button.disabled = false; }
+  }
+});
+$("account-refresh").addEventListener("click", () => loadAccount(state.view, true));
+$("pension-connect").addEventListener("submit", connectPension);
+$("home-refresh").addEventListener("click", () => loadHome(true));
+$("home-display-krw").addEventListener("click", () => selectHomeCurrency("KRW"));
+$("home-display-usd").addEventListener("click", () => selectHomeCurrency("USD"));
+$("weight-inputs").addEventListener("input", markEditorChanged);
+$("cash-value").addEventListener("input", markEditorChanged);
+$("buy-limit").addEventListener("input", markEditorChanged);
+$("cash-mode").addEventListener("change", () => {
+  $("cash-value").value = $("cash-mode").value === "percent" ? "100"
+    : $("cash-mode").value === "amount" ? String(state.plan?.account_cash ?? 0) : "0";
+  markEditorChanged();
+});
+$("preferences-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  loadPlan();
+});
+$("save-preferences").addEventListener("click", savePreferences);
+$("reset-preferences").addEventListener("click", () => {
+  if (state.busy || state.loading || state.execId) return;
+  setEditorPreferences(state.savedPreferences || state.defaultPreferences);
+  markEditorChanged();
+});
+$("refresh").addEventListener("click", () => {
+  if (state.execId && !state.busy) return closeExecution();
+  loadPlan();
+});
+$("no-sell").addEventListener("change", () => {
+  if (state.execId && !state.busy) return closeExecution();
+  markEditorChanged();
+  loadPlan();
+});
+$("orders-refresh").addEventListener("click", loadOrders);
+$("execute").addEventListener("click", openConfirm);
+$("setup-retry").addEventListener("click", boot);
+$("confirm-cancel").addEventListener("click", () => $("confirm").close());
+$("confirm-input").addEventListener("input", () => {
+  $("confirm-go").disabled = !confirmReady();
+});
+$("confirm-input").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter") return;
+  // 창이 닫히면 포커스가 '주문 실행…' 버튼으로 돌아가서, 막지 않으면 같은 Enter 가 그 버튼을 다시 누릅니다.
+  e.preventDefault();
+  submitConfirm();
+});
+$("confirm-go").addEventListener("click", submitConfirm);
+
+window.addEventListener("beforeunload", (e) => {
+  if (state.busy) e.preventDefault();
+});
+setInterval(() => {
+  updateActionBar();
+  if ($("confirm").open) $("confirm-go").disabled = !confirmReady();
+}, 1000);
+
+setViewFromHash();
+
+// Refresh visible home only; loadHome prevents overlapping requests.
+function refreshVisibleHome() {
+  if (state.view === "home" && !document.hidden && !state.busy) loadHome(true);
+}
+document.addEventListener("visibilitychange", refreshVisibleHome);
+window.addEventListener("focus", refreshVisibleHome);
+setInterval(refreshVisibleHome, 60000);
