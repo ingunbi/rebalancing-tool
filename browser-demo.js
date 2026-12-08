@@ -40,7 +40,7 @@
       if (data.fatal) return stop();
       if (data.ready) {
         clearTimeout(startupTimeout);
-        statusMessage("공개 데모 · 가상 잔고와 시세로 체험할 수 있습니다. 실행한 미국주식 주문은 이 탭에서만 모의로 처리됩니다.");
+        statusMessage("공개 데모 · 가상 잔고와 시세로 체험하세요. 모의 주문은 이 탭에서만 처리되며 IRP는 비중을 비교할 수 있습니다.");
         return;
       }
       const resolve = pending.get(data.id);
