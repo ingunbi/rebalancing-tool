@@ -1738,7 +1738,7 @@ $("confirm-input").addEventListener("keydown", (e) => {
 $("confirm-go").addEventListener("click", submitConfirm);
 
 window.addEventListener("beforeunload", (e) => {
-  if (state.busy) e.preventDefault();
+  if (state.busy && document.body.dataset.browserDemoReset !== "true") e.preventDefault();
 });
 setInterval(() => {
   updateActionBar();
