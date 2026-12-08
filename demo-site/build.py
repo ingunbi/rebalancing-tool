@@ -1,0 +1,126 @@
+"""Build a static, browser-only copy of the existing demo."""
+
+import argparse
+import base64
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import io
+import json
+import re
+import shutil
+import tarfile
+from pathlib import Path
+from urllib.request import urlopen
+from zipfile import ZIP_DEFLATED, ZipFile
+
+DEMO = Path(__file__).resolve().parent
+ROOT = DEMO.parent
+PACKAGE = ROOT / "src" / "kis_rebalancer"
+PYODIDE = "314.0.8"
+PYODIDE_SHA512 = "74Wq1kXOC+CCEzAfxuRAO701nAcCMLjf8NrwvWpu8S41dVMXwXmLQ05dYB+F4e46AdnGo0oq7YHSVUpHsoarLQ=="
+DOTENV = "https://files.pythonhosted.org/packages/14/1b/a298b06749107c305e1fe0f814c6c74aea7b2f1e10989cb30f544a1b3253/python_dotenv-1.2.1-py3-none-any.whl"
+DOTENV_SHA256 = "b81ee9561e9ca4004139c6cbba3a238c32b03e4894671e181b671e8cb8425d61"
+RUNTIME_FILES = ("pyodide.mjs", "pyodide.asm.mjs", "pyodide.asm.wasm", "pyodide-lock.json", "python_stdlib.zip")
+STATUS = (
+    '<div id="browser-demo-status" class="callout" role="status">'
+    '공개 데모 · 가상 계좌를 불러오고 있습니다. 첫 접속은 조금 걸릴 수 있습니다.</div>'
+    '<noscript><p>이 데모를 실행하려면 JavaScript를 켜 주세요.</p></noscript>'
+)
+CSP = (
+    "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; worker-src 'self'; connect-src 'self'; "
+    "base-uri 'none'; form-action 'none'"
+)
+
+
+def download(url: str) -> bytes:
+    with urlopen(url, timeout=45) as response:
+        return response.read()
+
+
+def write_verified(path: Path, url: str, digest: str) -> None:
+    if path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() == digest:
+        return
+    content = download(url)
+    if hashlib.sha256(content).hexdigest() != digest:
+        raise ValueError(f"Checksum mismatch: {url}")
+    path.write_bytes(content)
+
+
+def build_runtime(output: Path) -> None:
+    output.mkdir(exist_ok=True)
+    core = download(f"https://registry.npmjs.org/pyodide/-/pyodide-{PYODIDE}.tgz")
+    if base64.b64encode(hashlib.sha512(core).digest()).decode() != PYODIDE_SHA512:
+        raise ValueError("Pyodide checksum mismatch")
+    with tarfile.open(fileobj=io.BytesIO(core), mode="r:gz") as archive:
+        for name in RUNTIME_FILES:
+            with archive.extractfile(f"package/{name}") as source:
+                (output / name).write_bytes(source.read())
+    packages = json.loads((output / "pyodide-lock.json").read_bytes())["packages"]
+    required = set()
+    work = ["requests", "pyyaml", "tzdata"]
+    while work:
+        package = work.pop()
+        if package not in required:
+            required.add(package)
+            work.extend(packages[package]["depends"])
+    cdn = f"https://cdn.jsdelivr.net/pyodide/v{PYODIDE}/full/"
+    assets = []
+    for package in sorted(required):
+        entry = packages[package]
+        name = entry["file_name"]
+        assets.append((name, cdn + name, entry["sha256"]))
+    assets += [
+        ("python-dotenv.zip", DOTENV, DOTENV_SHA256),
+        ("LICENSE-pyodide", f"https://raw.githubusercontent.com/pyodide/pyodide/{PYODIDE}/LICENSE",
+         "1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5"),
+        ("LICENSE-python", "https://raw.githubusercontent.com/python/cpython/v3.14.2/LICENSE",
+         "b0e25a78cffb43f4d92de8b61ccfa1f1f98ecbc22330b54b5251e7b6ba010231"),
+        ("LICENSE-emscripten", "https://raw.githubusercontent.com/emscripten-core/emscripten/5.0.3/LICENSE",
+         "620a78084fc7ca97c0b5dea9abf891f3ffcadfdbf305276f099c9c4e12fc1d86"),
+    ]
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        downloads = [pool.submit(write_verified, output / name, url, digest) for name, url, digest in assets]
+        for result in downloads:
+            result.result()
+    (output / "NOTICE.txt").write_text(
+        f"Pyodide {PYODIDE} (MPL-2.0), unmodified build.\n"
+        f"Source: https://github.com/pyodide/pyodide/tree/{PYODIDE}\n"
+        "Python source: https://github.com/python/cpython/tree/v3.14.2\n"
+        "Emscripten source: https://github.com/emscripten-core/emscripten/tree/5.0.3\n"
+        "Python package notices are included in their wheel archives.\n",
+        encoding="utf-8",
+    )
+
+
+def build(output: Path) -> None:
+    output.mkdir(parents=True, exist_ok=True)
+    static = PACKAGE / "static"
+    html = (static / "index.html").read_text(encoding="utf-8")
+    asset_paths = set(re.findall(r'(?:href|src)="(/[a-z-]+\.(?:js|css))"', html))
+    for asset in sorted(asset_paths):
+        name = asset.removeprefix("/")
+        shutil.copyfile(static / name, output / name)
+        html = html.replace(f'"{asset}"', f'"./{name}"')
+    html = html.replace('<title>Balance · 자산 관리</title>', '<title>Balance · 공개 데모</title>')
+    html = html.replace("</head>", f'  <meta http-equiv="Content-Security-Policy" content="{CSP}">\n'
+                                  '  <script src="./browser-demo.js"></script>\n</head>')
+    html = html.replace("__TOKEN__", "browser-demo").replace("__AUTH_ENABLED__", "false")
+    html = html.replace('<main id="main-content" class="page">', '<main id="main-content" class="page">\n' + STATUS)
+    (output / "index.html").write_text(html, encoding="utf-8")
+    (output / ".nojekyll").touch()
+    for name in ("browser-demo.js", "demo-worker.js"):
+        shutil.copyfile(DEMO / name, output / name)
+    shutil.copyfile(ROOT / "targets.example.yaml", output / "targets.example.yaml")
+    shutil.copyfile(ROOT / "LICENSE", output / "LICENSE")
+    with ZipFile(output / "demo-python.zip", "w", compression=ZIP_DEFLATED) as archive:
+        for path in sorted(PACKAGE.glob("*.py")):
+            archive.write(path, path.relative_to(PACKAGE.parent))
+        archive.write(DEMO / "browser_demo.py", "browser_demo.py")
+    build_runtime(output / "runtime")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    build(parser.parse_args().output)
