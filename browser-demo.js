@@ -43,31 +43,69 @@
     });
   }
 
-  async function resetDemo() {
-    if (!window.confirm("이 탭의 모든 데모 계좌 잔고를 시작 상태로 되돌리고 모의 주문·체결 기록을 지울까요?")) return;
-    statusMessage("가상 잔고와 모의 주문 기록을 초기화하고 있습니다…", false);
-    try {
-      const response = await demoRequest("/api/preferences", { headers: apiHeaders });
-      if (!response.ok) throw new Error("저장한 비중을 확인하지 못했습니다.");
-      const { saved, weights, cash_usage, buy_limit } = await response.json();
-      const preferences = saved ? { weights, cash_usage, buy_limit } : null;
-      try {
-        sessionStorage.setItem(resetKey, JSON.stringify({ preferences }));
-      } catch {
-        if (preferences) throw new Error("저장한 비중을 유지할 수 없습니다.");
-      }
-      // Reloading creates a new worker with a fresh in-memory ledger and clears the old screen state.
-      const { view } = document.body.dataset;
-      history.replaceState(history.state, "", `#${view}`);
-      document.body.dataset.browserDemoReset = "true";
-      location.reload();
-    } catch (error) {
-      statusMessage(`초기화하지 못했습니다. ${error.message}`, !failed);
+  function clearSavedPlanSettings() {
+    let storage;
+    try { storage = localStorage; }
+    catch { return; }
+    for (const kind of ["domestic", "isa", "pension", "irp"]) {
+      storage.removeItem(`balance.${kind}.draft.v1.demo.데모 계좌`);
     }
   }
 
+  async function resetDemo(scope) {
+    let preferences = null;
+    if (scope === "defaults") {
+      // Wait for the old tab to finish restoring cached drafts before clearing them.
+      await window.sharedSettings?.ready.catch(() => {});
+      clearSavedPlanSettings();
+    } else {
+      const response = await demoRequest("/api/preferences", { headers: apiHeaders });
+      if (!response.ok) throw new Error("저장한 비중을 확인하지 못했습니다.");
+      const { saved, weights, cash_usage, buy_limit } = await response.json();
+      if (saved) preferences = { weights, cash_usage, buy_limit };
+    }
+    try {
+      sessionStorage.setItem(resetKey, JSON.stringify({ scope, preferences }));
+    } catch {
+      if (preferences) throw new Error("저장한 비중을 유지할 수 없습니다.");
+    }
+    // Reloading creates a new worker with a fresh in-memory ledger and clears the old screen state.
+    const { view } = document.body.dataset;
+    history.replaceState(history.state, "", `#${view}`);
+    document.body.dataset.browserDemoReset = "true";
+    location.reload();
+  }
+
   document.addEventListener("DOMContentLoaded", () => {
-    document.getElementById("browser-demo-reset").addEventListener("click", resetDemo);
+    const dialog = document.getElementById("browser-demo-reset-dialog");
+    const trades = document.getElementById("demo-reset-trades");
+    const defaults = document.getElementById("demo-reset-defaults");
+    const cancel = document.getElementById("demo-reset-cancel");
+    const apply = document.getElementById("demo-reset-apply");
+    const error = document.getElementById("demo-reset-error");
+    document.getElementById("browser-demo-reset").addEventListener("click", () => {
+      trades.checked = true;
+      error.hidden = true;
+      dialog.showModal();
+    });
+    cancel.addEventListener("click", () => dialog.close());
+    dialog.addEventListener("cancel", event => {
+      if (apply.disabled) event.preventDefault();
+    });
+    apply.addEventListener("click", async () => {
+      const scope = defaults.checked ? "defaults" : "trades";
+      apply.disabled = cancel.disabled = trades.disabled = defaults.disabled = true;
+      apply.textContent = "초기화 중…";
+      error.hidden = true;
+      try {
+        await resetDemo(scope);
+      } catch (problem) {
+        error.textContent = `초기화하지 못했습니다. ${problem.message}`;
+        error.hidden = false;
+        apply.disabled = cancel.disabled = trades.disabled = defaults.disabled = false;
+        apply.textContent = "초기화";
+      }
+    });
   }, { once: true });
 
   function unavailable() {
@@ -96,8 +134,10 @@
         clearTimeout(startupTimeout);
         restore.then(restored => {
           if (failed) return;
-          const message = restored ? "가상 잔고와 모의 주문·체결 기록을 초기화했습니다."
-            : "가상 잔고와 모의 거래는 초기화됐습니다. 저장한 미국주식 비중을 불러오지 못했습니다.";
+          const message = resetState?.scope === "defaults"
+            ? "가상 잔고와 모의 주문·체결 기록을 초기화하고 목표 비중과 현금 설정을 기본값으로 돌렸습니다."
+            : restored ? "가상 잔고와 모의 주문·체결 기록을 초기화했습니다."
+              : "가상 잔고와 모의 거래는 초기화됐습니다. 저장한 미국주식 비중을 불러오지 못했습니다.";
           statusMessage(resetState ? message : readyText, true);
         });
         return;
