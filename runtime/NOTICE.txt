@@ -1,0 +1,5 @@
+Pyodide 314.0.8 (MPL-2.0), unmodified build.
+Source: https://github.com/pyodide/pyodide/tree/314.0.8
+Python source: https://github.com/python/cpython/tree/v3.14.2
+Emscripten source: https://github.com/emscripten-core/emscripten/tree/5.0.3
+Python package notices are included in their wheel archives.
