@@ -24,6 +24,14 @@
 
 ![종목별 현재·목표·예상 비중 비교와 지정가 주문 계획](docs/screenshots/rebalance.png)
 
+### ISA 모의 주문 결과
+
+![모의 매도 전량 체결 후 매수 세 건이 체결된 ISA 데모 화면](docs/screenshots/isa-mock-execution.png)
+
+### 데모 초기화
+
+![잔고와 모의 거래만 초기화하거나 목표 비중과 현금 설정까지 되돌리는 선택 창](docs/screenshots/demo-reset.png)
+
 ## 데모 실행
 
 Python 3.10 이상이 필요합니다. 아래는 macOS와 Linux에서 실행하는 방법입니다.
