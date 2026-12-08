@@ -16,6 +16,7 @@
   let lastExecution = '';
   let lastHistory = '';
   let blocked = false;
+  let demoPending = false;
 
   function syncAction() {
     el('kr-order-prepare').disabled = busy || blocked || !draft;
@@ -33,6 +34,7 @@
     invalidate();
     account = null;
     blocked = false;
+    demoPending = false;
     recordsRequest++;
     openRequest++;
     lastExecution = '';
@@ -51,19 +53,15 @@
     account = data;
     el('kr-open-orders').hidden = false;
     el('kr-open-orders-link').hidden = false;
-    if (data.env === 'demo') {
-      el('kr-open-orders-list').textContent = '데모 계좌의 미체결 주문은 없습니다.';
-    } else {
-      records();
-      refreshOpenOrders();
-    }
+    records();
+    refreshOpenOrders();
   }
 
   function ready(data, payload, comparison) {
     if (!account || account.kind !== data.kind || current() !== data.kind) return;
     const sellCount = comparison.rows.filter(row => row.trade_qty < 0).length;
     const buyCount = comparison.rows.filter(row => row.trade_qty > 0).length;
-    const orderable = data.env !== 'demo' && !comparison.simulation && sellCount + buyCount > 0;
+    const orderable = !data.read_only && !comparison.simulation && sellCount + buyCount > 0;
     draft = orderable ? structuredClone(payload) : null;
     el('kr-order-action').hidden = false;
     el('kr-action-title').textContent = sellCount + buyCount
@@ -71,8 +69,9 @@
       : '리밸런싱 주문할 종목이 없습니다.';
     el('kr-order-message').textContent = comparison.simulation
       ? '입금 예정 금액으로 계산한 비교입니다. 주문하려면 실제 예수금으로 다시 비교하세요.'
-      : data.env === 'demo' ? '데모 계좌의 비교 결과입니다.'
+      : data.env === 'demo' ? '가상 잔고와 시세를 사용해 모의 체결을 체험할 수 있습니다.'
         : '실행을 누르면 최신 가격과 수량을 확인할 수 있습니다.';
+    el('kr-order-prepare').textContent = data.env === 'demo' ? '모의 리밸런싱 실행…' : '리밸런싱 실행…';
     syncAction();
   }
 
@@ -120,11 +119,11 @@
     });
     el('kr-confirm-env').className = `env-banner ${plan.env}`;
     el('kr-confirm-env').textContent = ENV[plan.env].banner(plan.account);
-    el('kr-confirm-market').hidden = false;
+    el('kr-confirm-market').hidden = plan.env === 'demo';
     el('kr-confirm-market').textContent = '주문 가능 시간은 KRX 거래일 09:00~15:20(한국시간)입니다.';
     el('kr-order-review').textContent = grouped.filter(Boolean).join(' · ') + ' (지정가 기준, 수수료 제외)';
     const sells = plan.rows.some(row => row.side === 'sell');
-    const basis = plan.buy_budget_live ? '한투 주문가능금액' : '비교에 사용한 현금';
+    const basis = plan.env === 'demo' ? '모의 주문가능금액' : plan.buy_budget_live ? '한투 주문가능금액' : '비교에 사용한 현금';
     el('kr-confirm-cash').textContent = plan.sale_proceeds_only ? `예상 매수 예산 ${won(plan.buy_budget)} · 매도대금만 사용`
       : `예상 매수 예산 ${won(plan.buy_budget)} · ${basis}${sells ? '과 예상 매도대금 반영' : ' 기준'}`;
     if (plan.buy_limit != null) el('kr-confirm-cash').textContent += ` · 설정 한도 ${won(plan.buy_limit)} (예상 수수료 포함)`;
@@ -133,14 +132,15 @@
     el('kr-order-review-excluded').textContent = excluded;
     el('kr-order-review-list').replaceChildren(...plan.rows.map(row => h('tr', {}, ...orderCells(row,
       h('td', { class: 'num', 'data-label': '금액' }, won(Number(row.limit_price) * row.qty))))));
-    el('kr-order-review-guide').textContent = `표시된 수량을 상한으로 ${sells ? '매도가 전량 체결된 뒤 ' : ''}실제 주문가능금액에 맞춰 한 번 주문합니다. 이후 자금이 들어와도 제외된 수량은 자동 주문되지 않습니다.`;
+    const buyingPower = plan.env === 'demo' ? '모의 주문가능금액' : '실제 주문가능금액';
+    el('kr-order-review-guide').textContent = `표시된 수량을 상한으로 ${sells ? '매도가 전량 체결된 뒤 ' : ''}${buyingPower}에 맞춰 한 번 주문합니다. 이후 자금이 들어와도 제외된 수량은 자동 주문되지 않습니다.`;
     el('kr-order-confirm-label').textContent = `진행하려면 ‘${confirmation(kind)}’ 문구를 입력하세요.`;
     el('kr-order-confirm').value = '';
     el('kr-order-dialog-error').textContent = '';
     const submitButton = el('kr-order-submit');
     submitButton.disabled = true;
     submitButton.className = `btn ${plan.env === 'real' ? 'danger' : 'primary'}`;
-    submitButton.textContent = plan.env === 'real' ? '실제 주문 넣기' : '주문 넣기';
+    submitButton.textContent = plan.env === 'real' ? '실제 주문 넣기' : plan.env === 'demo' ? '모의 주문 넣기' : '주문 넣기';
     el('kr-order-dialog').showModal();
     el('kr-order-confirm').focus();
   }
@@ -198,7 +198,7 @@
     const accepted = rows => rows.filter(row => row.state === 'accepted').length;
     const sellStatus = !sells.length ? 'skip' : accepted(sells) === sells.length ? 'done' : 'warn';
     setStep('sell', sellStatus, sells.length ? `${sells.length}건 중 ${accepted(sells)}건 접수` : '매도 접수 기록 없음');
-    if (job?.sales_filled) {
+    if (job?.sales_filled || (execution.env === 'demo' && sells.length && sells.every(row => row.filled))) {
       setStep('wait', 'done', '매도 전량 체결 확인');
     } else if (waiting && job.sales.length) {
       setStep('wait', 'active', '매도 전량 체결 대기 중');
@@ -210,8 +210,16 @@
       setStep('buy', checkingCash ? 'active' : 'todo',
         checkingCash ? job.message : '매도가 체결되면 주문가능금액을 다시 확인합니다.');
     } else {
-      const buyStatus = job?.state === 'partial' || (buys.length && accepted(buys) !== buys.length) ? 'warn' : buys.length ? 'done' : 'skip';
-      setStep('buy', buyStatus, job?.message || (buys.length ? `${buys.length}건 중 ${accepted(buys)}건 접수` : '매수 접수 기록 없음'));
+      const demoBuys = execution.env === 'demo' && buys.length && accepted(buys) === buys.length;
+      const filled = buys.filter(row => row.filled).length;
+      if (demoBuys && filled < buys.length) {
+        setStep('buy', 'active', `모의 매수 체결 대기 · ${filled}/${buys.length}건 체결`);
+      } else {
+        const buyStatus = job?.state === 'partial' || (buys.length && accepted(buys) !== buys.length) ? 'warn' : buys.length ? 'done' : 'skip';
+        const detail = demoBuys ? `모의 매수 ${filled}건 체결` : job?.message ||
+          (buys.length ? `${buys.length}건 중 ${accepted(buys)}건 접수` : '매수 접수 기록 없음');
+        setStep('buy', buyStatus, detail);
+      }
     }
     el('kr-exec-env').textContent = ENV[execution.env].banner(execution.account);
     const summary = el('kr-exec-summary');
@@ -220,7 +228,8 @@
     const results = el('kr-exec-results');
     results.hidden = !records.length;
     results.tBodies[0].replaceChildren(...records.map(row => h('tr', {}, ...orderCells(row,
-      h('td', { 'data-label': '결과' }, h('span', { class: `tag ${row.state === 'accepted' ? 'ok' : 'fail'}` }, statusLabels[row.state] || '확인 필요'))),
+      h('td', { 'data-label': '결과' }, h('span', { class: `tag ${row.state === 'accepted' ? 'ok' : 'fail'}` },
+        row.filled ? '모의 체결' : statusLabels[row.state] || '확인 필요'))),
       h('td', { class: 'result-message', 'data-label': '주문번호 / 메시지' }, row.order_no || row.message))));
     const choices = el('kr-order-deferred');
     choices.replaceChildren();
@@ -274,23 +283,32 @@
 
   async function records() {
     const requested = account;
-    if (!requested || requested.env === 'demo') return;
+    if (!requested) return;
     const request = ++recordsRequest;
     try {
       const result = await api('GET', `/api/${requested.kind}/orders`);
       if (account !== requested || recordsRequest !== request) return;
       blocked = result.deferred.some(job => job.state === 'waiting') ||
         result.records.some(row => ['unknown', 'submitting'].includes(row.state));
+      const wasPending = demoPending;
+      if (requested.env === 'demo') {
+        demoPending = blocked || (result.execution?.records || []).some(row => row.state === 'accepted' && !row.filled);
+        blocked = blocked || demoPending;
+      }
       syncAction();
       const execution = JSON.stringify(result.execution);
       const history = JSON.stringify(result.records);
       if (execution !== lastExecution) {
         renderExecution(result.execution, requested.kind);
         lastExecution = execution;
+        if (requested.env === 'demo') refreshOpenOrders();
       }
       if (history !== lastHistory) {
         renderHistory(result.records, requested.kind);
         lastHistory = history;
+      }
+      if (wasPending && !demoPending) {
+        document.dispatchEvent(new CustomEvent('kr-order-updated', { detail: { demoFilled: requested.kind } }));
       }
     } catch (error) {
       if (account === requested && recordsRequest === request && !el('kr-order-panel').hidden) {
@@ -302,7 +320,7 @@
 
   async function refreshOpenOrders() {
     const requested = account;
-    if (!requested || requested.env === 'demo') return;
+    if (!requested) return;
     const request = ++openRequest;
     const list = el('kr-open-orders-list');
     const button = el('kr-open-orders-refresh');
@@ -330,5 +348,6 @@
   };
   el('kr-order-submit').onclick = submit;
   window.addEventListener('hashchange', () => { if (account?.kind !== current()) route(); });
-  setInterval(() => { if (!document.hidden && !busy) records(); }, 10000);
+  setInterval(() => { if (!document.hidden && !busy && account?.env !== 'demo') records(); }, 10000);
+  setInterval(() => { if (!document.hidden && !busy && demoPending) records(); }, 1500);
 })();

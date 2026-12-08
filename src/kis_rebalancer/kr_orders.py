@@ -202,10 +202,15 @@ class OrderService:
     def __init__(self, provider, directory, now=None, broker_factory=OrderBroker):
         self.provider=provider;self.directory=Path(directory)
         self.now=now or (lambda:datetime.now(KST));self.broker_factory=broker_factory;self.plans={}
+        self.demo = getattr(provider, 'demo', False)
+        self._demo_records = {}
+        self._demo_jobs = {}
 
     def client(self, kind):
         if kind not in KINDS:
             raise ConfigError('국내주식 일반계좌, ISA, 연금저축에서 주문할 수 있습니다.')
+        if self.demo:
+            return self.provider.demo_order_broker(kind)
         label, product_code = ORDER_ACCOUNTS[kind]
         client=self.provider.execution_client(kind)
         if client is None:raise ConfigError('데모 계좌에서는 실제 주문을 지원하지 않습니다.')
@@ -213,7 +218,12 @@ class OrderService:
             raise ConfigError(f'{label} 주문에는 상품코드 {product_code} 계좌가 필요합니다.')
         return client
 
+    def broker_for(self, client):
+        return client if self.demo else self.broker_factory(client)
+
     def load(self):
+        if self.demo:
+            return deepcopy(list(self._demo_records.values()))
         rows=[]
         for p in self.directory.glob('*.json'):
             try:
@@ -224,6 +234,10 @@ class OrderService:
         return rows
 
     def save(self, row, *, queue=False):
+        if self.demo:
+            store = self._demo_jobs if queue else self._demo_records
+            store[row['id']] = deepcopy(row)
+            return
         directory = self.directory / 'deferred' if queue else self.directory
         directory.mkdir(parents=True, exist_ok=True)
         path=directory/(row['id']+'.json');tmp=path.with_suffix('.tmp')
@@ -237,12 +251,16 @@ class OrderService:
 
     def open_orders(self, kind):
         client = self.client(kind)
-        return {'orders': self.broker_factory(client).open_orders(), 'management_enabled': client.creds.is_real}
+        return {'orders': self.broker_for(client).open_orders(), 'management_enabled': client.creds.is_real}
 
     def records(self, kind):
-        ident = identity(self.client(kind))
+        client = self.client(kind)
+        ident = identity(client)
         records = sorted((r for r in self.load() if r['kind'] == kind and r['identity'] == ident),
                          key=lambda r: r['at'], reverse=True)
+        if self.demo:
+            fills = {row['order_no'] for row in client.executions()}
+            records = [{**row, 'filled': row['order_no'] in fills} for row in records]
         jobs = [job for job in self.queued() if job['kind'] == kind and job['identity'] == ident]
         execution = None
         latest = records[0] if records else None
@@ -259,6 +277,8 @@ class OrderService:
                 'deferred': [self.public(job) for job in jobs[:10]], 'execution': execution}
 
     def queued(self):
+        if self.demo:
+            return deepcopy(list(reversed(self._demo_jobs.values())))
         return [json.loads(path.read_text()) for path in sorted(
             (self.directory / 'deferred').glob('*.json'), key=lambda path: path.stat().st_mtime, reverse=True)]
 
@@ -271,10 +291,10 @@ class OrderService:
     def compare(self, kind, snapshot, targets, mode, cash, fee, quotes, *, broker=None, buy_limit=None):
         result = irp_plan.compare(snapshot, targets, mode, cash, fee, quotes, preview=True, buy_limit=buy_limit)
         buys = [row for row in result['rows'] if row['target_qty'] > row['qty']]
-        if mode == 'simulation' or not buys or (broker is None and snapshot.get('env') not in ('real', 'mock')):
+        if mode == 'simulation' or not buys or (broker is None and snapshot.get('env') not in ('real', 'mock', 'demo')):
             return result
         try:
-            broker = broker or self.broker_factory(self.client(kind))
+            broker = broker or self.broker_for(self.client(kind))
             power = {row['symbol']: broker.buy_capacity({'symbol': row['symbol'],
                                                         'limit_price': str(int(Decimal(row['price'])))}) for row in buys}
         except (ConfigError, KISError, requests.RequestException):
@@ -288,7 +308,7 @@ class OrderService:
         buy_limit=irp_plan.buy_limit_from(data)
         if mode=='simulation':raise ConfigError('가상 현금 비교에서는 주문할 수 없습니다.')
         client=self.client(kind);self.blocked(client)
-        broker=self.broker_factory(client);broker.pending()
+        broker=self.broker_for(client);broker.pending()
         snapshot=self.provider.snapshot(kind)
         quotes=self.provider.account_quotes(kind,[t['symbol'] for t in targets])
         result=self.compare(kind,snapshot,targets,mode,cash,fee,quotes,broker=broker,buy_limit=buy_limit)
@@ -340,7 +360,7 @@ class OrderService:
         rows = plan['rows'] if batch else [r for r in plan['rows'] if r['symbol'] == symbol]
         if not rows:
             raise ConfigError('주문안에 없는 종목입니다.')
-        self.blocked(client);broker=self.broker_factory(client);broker.market();broker.pending()
+        self.blocked(client);broker=self.broker_for(client);broker.market();broker.pending()
         snapshot=self.provider.snapshot(kind)
         if fingerprint(snapshot)!=plan['fingerprint'] or settlement_cash(snapshot['totals'])!=plan['settled_cash']:
             self.plans.pop(kind,None)
@@ -352,7 +372,7 @@ class OrderService:
             raise ConfigError('매도대금만 사용할 때는 전체 리밸런싱 주문으로 매도와 매수를 함께 준비하세요.')
         broker.capacity(row)
         if identity(self.client(kind))!=identity(client):raise ConfigError('계좌 설정이 변경돼 주문을 중단했습니다.')
-        return self.public(self.submit_row(kind, client, broker, plan_id, row))
+        return self.public(self.submit_row(kind, client, broker, plan_id, row, fee=plan['fee']))
 
     def execute_batch(self, kind, client, broker, plan):
         rows = plan['rows']
@@ -376,7 +396,7 @@ class OrderService:
                 if not records:
                     raise
                 return self.batch_result(records, symbols, '한투 주문가능 조회를 완료하지 못했습니다.')
-            record = self.submit_row(kind, client, broker, plan['id'], row, batch_symbols=symbols)
+            record = self.submit_row(kind, client, broker, plan['id'], row, batch_symbols=symbols, fee=plan['fee'])
             records.append(record)
             if record['state'] != 'accepted':
                 return self.batch_result(records, symbols, record['message'])
@@ -444,10 +464,10 @@ class OrderService:
 
     def resume_deferred(self, job):
         now = self.now().astimezone(KST)
-        if job['date'] != now.date().isoformat() or now.time() >= time(15, 20):
+        if not self.demo and (job['date'] != now.date().isoformat() or now.time() >= time(15, 20)):
             self.finish_deferred(job, 'expired', '당일 주문 가능 시간이 끝나 자동 매수 대기를 종료했습니다.')
             return
-        if now.time() < time(9):
+        if not self.demo and now.time() < time(9):
             return
         kind = job['kind']
         client = self.client(kind)
@@ -461,7 +481,7 @@ class OrderService:
             self.finish_deferred(job, 'stopped', '주문 거절 또는 접수 확인 문제가 있어 자동 매수를 종료했습니다. 종목별 주문 기록을 확인하세요.')
             return
         if 'reserve' in job:
-            broker = self.broker_factory(client)
+            broker = self.broker_for(client)
             if job['sales'] and not job.get('sales_filled'):
                 if not broker.sales_filled(kind, job['sales'], now.date()):
                     return
@@ -474,7 +494,7 @@ class OrderService:
         submitted = {r['symbol'] for r in records}
         remaining = [row for row in job['rows'] if row['symbol'] not in submitted]
         if remaining:
-            broker = self.broker_factory(client)
+            broker = self.broker_for(client)
             if not broker.sales_filled(kind, job['sales'], now.date()):
                 return
             if not job.get('sales_filled'):
@@ -494,7 +514,7 @@ class OrderService:
                         return
                 except InsufficientFunds:
                     return
-                record = self.submit_row(kind, client, broker, job['id'], row, batch_symbols=job['symbols'])
+                record = self.submit_row(kind, client, broker, job['id'], row, batch_symbols=job['symbols'], fee=fee)
                 if record['state'] != 'accepted':
                     self.finish_deferred(job, 'stopped', record['message'])
                     return
@@ -531,7 +551,7 @@ class OrderService:
             for row in job['selected']:
                 if row['symbol'] in submitted or not row['qty']:
                     continue
-                if self.now().astimezone(KST).time() >= time(15, 20):
+                if not self.demo and self.now().astimezone(KST).time() >= time(15, 20):
                     self.finish_deferred(job, 'expired', '당일 주문 가능 시간이 끝나 매수를 종료했습니다.')
                     return
                 if identity(self.client(job['kind'])) != job['identity']:
@@ -548,7 +568,7 @@ class OrderService:
                     self.save(job, queue=True)
                 if not qty:
                     continue
-                record = self.submit_row(job['kind'], client, broker, job['id'], row, batch_symbols=job['symbols'])
+                record = self.submit_row(job['kind'], client, broker, job['id'], row, batch_symbols=job['symbols'], fee=fee)
                 records.append(record)
                 if record['state'] != 'accepted':
                     self.finish_deferred(job, 'stopped', record['message'])
@@ -568,7 +588,7 @@ class OrderService:
         else:
             self.finish_deferred(job, 'submitted', f'매수 {accepted}건 접수 완료 · 체결 여부는 거래 이력에서 확인하세요.')
 
-    def submit_row(self, kind, client, broker, plan_id, row, *, batch_symbols=None):
+    def submit_row(self, kind, client, broker, plan_id, row, *, batch_symbols=None, fee=None):
         record={'id':secrets.token_hex(16),'plan_id':plan_id,'identity':identity(client),'kind':kind,
                 'account':client.creds.masked_account,'env':client.creds.env,'at':self.now().isoformat(),
                 **row,'state':'submitting','order_no':'','message':'접수 확인 중'}
@@ -577,15 +597,22 @@ class OrderService:
         # Durably consume the whole plan BEFORE the irreversible request.
         self.save(record);self.plans.pop(kind,None)
         try:
-            record['order_no']=broker.submit(row)
-            record.update(state='accepted',message='주문 접수 · 체결은 별도 확인해야 합니다.')
+            if self.demo:
+                record['order_no'] = broker.submit(row, fee=Decimal(fee))
+                record.update(state='accepted', message='모의 주문 접수')
+            else:
+                record['order_no']=broker.submit(row)
+                record.update(state='accepted',message='주문 접수 · 체결은 별도 확인해야 합니다.')
         except KISError as e:
             # Only explicit broker business rejection codes are definitive.
             if e.msg_cd.startswith('APBK'):
                 record.update(state='rejected',message='한투 주문 거절 ('+e.msg_cd+'). 한투 앱에서 주문 조건을 확인하세요.')
             else:record.update(state='unknown',message='접수 여부를 확인하지 못했습니다. 한투 앱에서 확인하세요. 자동 재전송하지 않습니다.')
-        except Exception:
-            record.update(state='unknown',message='접수 여부를 확인하지 못했습니다. 한투 앱에서 확인하세요. 자동 재전송하지 않습니다.')
+        except Exception as exc:
+            if self.demo and isinstance(exc, ConfigError):
+                record.update(state='rejected', message=str(exc))
+            else:
+                record.update(state='unknown',message='접수 여부를 확인하지 못했습니다. 한투 앱에서 확인하세요. 자동 재전송하지 않습니다.')
         self.save(record)
         return record
 

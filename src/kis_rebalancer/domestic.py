@@ -21,6 +21,7 @@ from .config import (
     load_domestic_credentials as load_credentials, load_linked_credentials, save_linked_credentials,
 )
 from .kis_client import KISClient, KISError
+from .demo import DemoDomesticBroker
 
 BALANCE_PATH = "/uapi/domestic-stock/v1/trading/inquire-balance"
 BALANCE_TR = {"real": "TTTC8434R", "mock": "VTTC8434R"}
@@ -313,6 +314,7 @@ class AccountProvider:
         self.demo = demo
         self.client_factory = client_factory
         self.now = now or (lambda: datetime.now(KST))
+        self._demo_orders: dict[str, DemoDomesticBroker] = {}
 
     def _load(self, kind: str) -> Credentials | None:
         if kind == "domestic":
@@ -329,7 +331,7 @@ class AccountProvider:
         return credentials
 
     def _profile(self, kind: str) -> tuple[dict, Credentials | None]:
-        base = {"kind": kind, "title": TITLES[kind], "read_only": self.demo or kind == "irp",
+        base = {"kind": kind, "title": TITLES[kind], "read_only": kind == "irp",
                 "broker": "한국투자증권", "source": "kis"}
         if self.demo:
             return {**base, "configured": True, "env": "demo", "account": "데모 계좌", "setup_message": ""}, None
@@ -376,6 +378,19 @@ class AccountProvider:
             raise ValueError("Unknown account kind")
         return None if self.demo else self.client_factory(self._load(kind))
 
+    def demo_order_broker(self, kind: str) -> DemoDomesticBroker:
+        if not self.demo or kind not in ("domestic", "isa", "pension"):
+            raise ConfigError("이 계좌에서는 모의 주문을 지원하지 않습니다.")
+        if kind not in self._demo_orders:
+            holdings, totals = _demo_balance(kind)
+            positions = {
+                row["symbol"]: (row["name"], "KRX", int(row["qty"]), row["avg_price"], row["price"])
+                for row in holdings
+            }
+            self._demo_orders[kind] = DemoDomesticBroker(kind, positions, settlement_cash(totals),
+                                                         lambda: self.now().astimezone(KST))
+        return self._demo_orders[kind]
+
     def irp_quotes(self, symbols: list[str]) -> dict:
         return self.account_quotes("irp", symbols)
 
@@ -411,6 +426,9 @@ class AccountProvider:
             raise ConfigError("리밸런싱 비교를 지원하지 않는 계좌입니다.")
         from .domestic_quotes import DomesticQuoteReader
         if self.demo:
+            if kind in self._demo_orders:
+                broker = self._demo_orders[kind]
+                return {symbol: {"price": str(broker.quote(symbol)[0])} for symbol in symbols}
             holdings, _ = _demo_balance(kind)
             prices = {r["symbol"]: r["price"] for r in holdings}
             return {s: {"price": prices.get(s, "10000")} for s in symbols}
@@ -427,6 +445,15 @@ class AccountProvider:
             return {**result, "status": "unconfigured"}
         if self.demo:
             holdings, totals = _demo_balance(kind)
+            broker = self._demo_orders.get(kind)
+            if broker and broker.submitted:
+                snapshot, settled = broker.book.asset_balance()
+                holdings = [_position({"pdno": row.symbol, "prdt_name": row.name, "hldg_qty": row.qty,
+                                       "pchs_avg_pric": row.avg_price, "prpr": row.price})
+                            for row in snapshot.positions.values()]
+                total = settled + sum(row.value for row in snapshot.positions.values())
+                totals = _totals({"dnca_tot_amt": settled, "nxdy_excc_amt": settled,
+                                  "prvs_rcdl_excc_amt": settled, "tot_evlu_amt": total}, holdings)
         else:
             assert credentials is not None
             reader = PensionBalanceReader if kind == "irp" else DomesticBalanceReader

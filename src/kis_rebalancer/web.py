@@ -368,6 +368,8 @@ class WebApp:
             if method == "GET" and path.rstrip("/") == "/api/history":
                 return self._json(200, self.history_summary())
             with self._lock:
+                if self.kr_orders.demo:
+                    self.kr_orders.process_deferred()
                 if method == "POST" and path.rstrip("/") in ("/api/plan", "/api/preferences"):
                     self._require_editable()
                     self.latest = None  # 형식·검증 오류가 있어도 이전 계획으로 실행하지 못합니다.
@@ -703,6 +705,14 @@ class WebApp:
         return result
 
     def execution_history(self, kind, *, refresh=False):
+        if self.kr_orders.demo and kind in kr_orders.KINDS:
+            broker = self.kr_orders.client(kind)
+            entries = broker.executions()
+            orders = trade_history.confirmed_orders(entries, broker.open_orders(), [], kind=kind,
+                                                     account=broker.creds.masked_account, env="demo",
+                                                     identity=kr_orders.identity(broker))
+            return {"env": "demo", "entries": entries, "status": "ok", "open_status": "ok",
+                    "orders": [{**order, "channel": "데모 주문"} for order in orders]}
         cached = self._fill_cache.get(kind)
         if not refresh and cached and self.clock() - cached[0] < 60:
             return cached[1]

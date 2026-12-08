@@ -1688,6 +1688,9 @@ $("logout").addEventListener("click", async () => {
   }
 });
 $("account-refresh").addEventListener("click", () => loadAccount(state.view, true));
+document.addEventListener("kr-order-updated", event => {
+  if (event.detail?.demoFilled === state.view) loadAccount(state.view, true);
+});
 $("pension-connect").addEventListener("submit", connectPension);
 $("home-refresh").addEventListener("click", () => loadHome(true));
 $("home-display-krw").addEventListener("click", () => selectHomeCurrency("KRW"));

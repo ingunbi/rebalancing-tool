@@ -39,6 +39,8 @@ class _Order:
     limit: Decimal
     reserved: Decimal
     fill_at: float
+    fee: Decimal = FEE
+    name: str = ""
 
 
 class DemoBroker:
@@ -46,12 +48,15 @@ class DemoBroker:
     is_demo = True
     account_label = "데모 계좌"
 
-    def __init__(self, cash: str = "180.00", fill_delay: float = 4.0, clock=time.monotonic):
+    def __init__(self, cash: str = "180.00", fill_delay: float = 4.0, clock=time.monotonic, *,
+                 holdings=HOLDINGS, prices=PRICES, default_quote=None):
         self._lock = threading.RLock()
         self._clock = clock
         self.fill_delay = fill_delay
         self.cash = D(cash)
-        self._pos = {s: [n, ex, q, D(a), D(p)] for s, (n, ex, q, a, p) in HOLDINGS.items()}
+        self._pos = {s: [n, ex, q, D(a), D(p)] for s, (n, ex, q, a, p) in holdings.items()}
+        self._prices = prices
+        self._default_quote = default_quote
         self._orders: list[_Order] = []
         self._seq = 0
 
@@ -60,26 +65,20 @@ class DemoBroker:
         now = self._clock()
         for o in [o for o in self._orders if o.fill_at <= now]:
             pos = self._pos.get(o.symbol)
-            price = pos[4] if pos else self._price(o.symbol)
+            price = pos[4] if pos else self.quote(o.symbol)[0]
             if (o.side is Side.BUY and price > o.limit) or (o.side is Side.SELL and price < o.limit):
                 continue
             self._orders.remove(o)
             if o.side is Side.SELL:
                 pos[2] -= o.qty
-                self.cash += price * o.qty * (1 - FEE)
+                self.cash += price * o.qty * (1 - o.fee)
             else:
-                cost = price * o.qty * (1 + FEE)
+                cost = price * o.qty * (1 + o.fee)
                 self.cash += o.reserved - cost
                 if pos is None:
-                    ex, p = PRICES[o.symbol]
-                    self._pos[o.symbol] = pos = [o.symbol, ex, 0, D(p), D(p)]
+                    self._pos[o.symbol] = pos = [o.name or o.symbol, o.exchange, 0, price, price]
                 pos[3] = (pos[3] * pos[2] + price * o.qty) / (pos[2] + o.qty)
                 pos[2] += o.qty
-
-    def _price(self, symbol: str) -> Decimal:
-        if symbol in self._pos:
-            return self._pos[symbol][4]
-        return D(PRICES[symbol][1])
 
     def snapshot(self, *, cash_reference: Target | None = None) -> AccountSnapshot:
         with self._lock:
@@ -99,17 +98,20 @@ class DemoBroker:
         with self._lock:
             if symbol in self._pos:
                 return self._pos[symbol][4], self._pos[symbol][1]
-            if symbol in PRICES:
-                ex, p = PRICES[symbol]
+            if symbol in self._prices:
+                ex, p = self._prices[symbol]
                 return D(p), ex
+            if self._default_quote is not None:
+                return self._default_quote
             raise LookupError(f"데모 계좌에 {symbol} 시세가 없습니다.")
 
-    def place_order(self, side: Side, symbol: str, exchange: str, qty: int, limit_price: Decimal) -> OrderResult:
+    def place_order(self, side: Side, symbol: str, exchange: str, qty: int, limit_price: Decimal, *,
+                    fee: Decimal = FEE, name: str | None = None) -> OrderResult:
         with self._lock:
             self._settle()
             reserved = D("0")
             if side is Side.BUY:
-                reserved = limit_price * qty * (1 + FEE)
+                reserved = limit_price * qty * (1 + fee)
                 if reserved > self.cash:
                     return OrderResult(symbol, side, qty, limit_price, False, message="주문가능금액이 부족합니다.")
                 self.cash -= reserved
@@ -120,10 +122,98 @@ class DemoBroker:
                     return OrderResult(symbol, side, qty, limit_price, False, message="주문가능수량이 부족합니다.")
             self._seq += 1
             no = f"D{self._seq:05d}"
-            self._orders.append(_Order(no, side, symbol, exchange, qty, limit_price, reserved, self._clock() + self.fill_delay))
+            self._orders.append(_Order(no, side, symbol, exchange, qty, limit_price, reserved,
+                                       self._clock() + self.fill_delay, fee, name or symbol))
             return OrderResult(symbol, side, qty, limit_price, True, order_no=no, message="데모 주문 접수")
 
     def open_orders(self) -> list[OpenOrder]:
         with self._lock:
             self._settle()
             return [OpenOrder(o.no, o.symbol, o.side, o.qty, 0, o.qty, o.limit, o.exchange) for o in self._orders]
+
+    def asset_balance(self):
+        with self._lock:
+            snapshot = self.snapshot()
+            # Include reserved buy cash until the purchased shares enter the valuation.
+            return snapshot, self.cash + sum(order.reserved for order in self._orders)
+
+
+@dataclass(frozen=True)
+class DemoAccount:
+    account_no: str
+    product_code: str
+    env: str = "demo"
+    masked_account: str = DemoBroker.account_label
+    is_real: bool = False
+
+
+class DemoDomesticBroker:
+    """Use the demo fill engine with separate positions and cash for each KRW account."""
+
+    def __init__(self, kind, holdings, cash, now, clock=time.monotonic):
+        self.book = DemoBroker(cash, fill_delay=2.0, clock=clock, holdings=holdings, prices={},
+                               default_quote=(D("10000"), "KRX"))
+        self.kind = kind
+        self.creds = DemoAccount(kind, "22" if kind == "pension" else "01")
+        self.now = now
+        self.submitted = {}
+
+    def quote(self, symbol: str, exchange: str | None = None) -> tuple[Decimal, str]:
+        return self.book.quote(symbol, exchange)
+
+    def market(self):
+        # Synthetic prices are available at any time.
+        return None
+
+    def pending(self):
+        from .config import ConfigError
+
+        if self.open_orders():
+            raise ConfigError("모의 주문이 체결될 때까지 기다린 뒤 다시 비교해 주세요.")
+
+    def buy_capacity(self, row):
+        cash = self.book.snapshot().cash
+        return cash, int(cash // D(row["limit_price"]))
+
+    def capacity(self, row):
+        from .config import ConfigError
+
+        snapshot = self.book.snapshot()
+        if row["side"] == "sell":
+            holding = snapshot.positions.get(row["symbol"])
+            if holding is None or holding.orderable_qty < row["qty"]:
+                raise ConfigError("모의 매도 가능 수량이 부족합니다.")
+        elif self.buy_capacity(row)[1] < row["qty"]:
+            raise ConfigError("모의 주문가능금액이 부족합니다.")
+
+    def submit(self, row, *, fee):
+        from .config import ConfigError
+
+        symbol = row["symbol"]
+        order = self.book.place_order(Side(row["side"]), symbol, "KRX", row["qty"], D(row["limit_price"]),
+                                      fee=fee, name=row["name"])
+        if not order.ok:
+            raise ConfigError(order.message)
+        when = self.now()
+        self.submitted[order.order_no] = {**row, "order_no": order.order_no, "date": when.date().isoformat(),
+                                          "time": when.strftime("%H%M%S"), "fill_price": str(self.quote(symbol)[0])}
+        return order.order_no
+
+    def _pending_numbers(self):
+        return {order.order_no for order in self.book.open_orders()}
+
+    def sales_filled(self, kind, sales, day):
+        pending = self._pending_numbers()
+        return all(row["order_no"] in self.submitted and row["order_no"] not in pending for row in sales)
+
+    def open_orders(self):
+        pending = self._pending_numbers()
+        return [{**row, "filled_qty": "0", "remaining_qty": str(row["qty"]), "price": row["limit_price"]}
+                for number, row in self.submitted.items() if number in pending]
+
+    def executions(self):
+        pending = self._pending_numbers()
+        return [{**row, "kind": self.kind, "env": "demo", "account": self.creds.masked_account, "currency": "KRW",
+                 "order_qty": str(row["qty"]), "filled_qty": str(row["qty"]),
+                 "fill_amount": str(D(row["fill_price"]) * row["qty"]), "channel": "데모 주문"}
+                for number, row in self.submitted.items() if number not in pending]

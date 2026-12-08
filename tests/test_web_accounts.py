@@ -2,6 +2,8 @@
 
 import copy
 import json
+from datetime import datetime
+from decimal import Decimal
 
 import pytest
 import requests
@@ -11,6 +13,7 @@ from kis_rebalancer.config import ConfigError
 from kis_rebalancer.demo import DemoBroker
 from kis_rebalancer.kis_client import KISError
 from kis_rebalancer.models import OrderResult
+from kis_rebalancer.domestic import AccountProvider, KST
 
 HOST = "127.0.0.1:8766"
 KINDS = ("domestic", "pension", "irp", "isa")
@@ -178,24 +181,66 @@ def test_confirmed_holiday_rejection_has_correct_phase_without_buys(setup, tmp_p
 
 
 def test_demo_accounts_each_show_their_own_fake_holdings(tmp_path):
-    from kis_rebalancer.domestic import AccountProvider
-
     def forbidden(_):
         raise AssertionError("Unexpected trading broker access")
     app = web.WebApp(targets_path=tmp_path / "unused.yaml", broker_factory=forbidden,
                      account_provider=AccountProvider(env_file=tmp_path / "absent.env", demo=True), token="test")
     status, result = request(app, "GET", "/api/accounts/domestic")
     assert status == 200 and result["env"] == "demo" and result["configured"]
-    assert result["holdings"] and result["currency"] == "KRW" and result["read_only"]
+    assert result["holdings"] and result["currency"] == "KRW" and not result["read_only"]
     symbols = {"domestic": {row["symbol"] for row in result["holdings"]}}
     for kind in KINDS[1:]:
         status, result = request(app, "GET", f"/api/accounts/{kind}")
         assert status == 200 and result["configured"] and result["env"] == "demo"
-        assert result["holdings"] and result["read_only"]
+        assert result["holdings"] and result["read_only"] == (kind == "irp")
         assert any("가짜 계좌" in note for note in result["notes"])
         symbols[kind] = {row["symbol"] for row in result["holdings"]}
     # 데모에서도 다른 계좌의 보유 종목을 재사용하지 않습니다.
     assert all(not (symbols[a] & symbols[b]) for a in symbols for b in symbols if a < b)
+
+
+@pytest.mark.parametrize(("kind", "label"), [("domestic", "국내주식"), ("isa", "ISA"), ("pension", "연금저축")])
+def test_demo_kr_batch_sells_then_buys_and_updates_only_its_own_account(tmp_path, kind, label):
+    def forbidden(*args):
+        pytest.fail("A demo must not create a live broker")
+
+    clock = [0.0]
+    market_closed = lambda: datetime(2026, 12, 5, 21, tzinfo=KST)
+    provider = AccountProvider(demo=True, now=market_closed, client_factory=forbidden)
+    provider.demo_order_broker(kind).book._clock = lambda: clock[0]
+    app = web.WebApp(targets_path=tmp_path / "unused.yaml", broker_factory=forbidden, account_provider=provider, token="test")
+    app.kr_orders.now = market_closed
+    before = {key: provider.snapshot(key)["holdings"] for key in KINDS}
+    order_path = f"/api/{kind}/orders"
+    liquidate = [{key: row[key] for key in ("symbol", "name")} | {"weight": "0"} for row in before[kind]]
+    draft = {"targets": [*liquidate, {"symbol": "379800", "name": "KODEX 미국S&P500", "weight": "100"}],
+             "cash_mode": "deposit", "cash": "0", "fee_pct": "0.15", "buy_limit": "120000"}
+
+    status, plan = request(app, "POST", f"{order_path}/prepare", draft)
+    assert status == 200, plan
+    assert plan["env"] == "demo" and {row["side"] for row in plan["rows"]} == {"sell", "buy"}
+    status, execution = request(app, "POST", f"{order_path}/execute",
+                                {"plan_id": plan["id"], "batch": True, "confirm": f"{label} 전체 주문"})
+    assert status == 200 and all(row["side"] == "sell" for row in execution["records"])
+    assert request(app, "GET", f"{order_path}/open")[1]["orders"]
+
+    clock[0] += 3
+    result = request(app, "GET", order_path)[1]["execution"]
+    assert result["deferred"]["sales_filled"]
+    assert all(row["filled"] for row in result["records"] if row["side"] == "sell")
+    assert any(row["side"] == "buy" and not row["filled"] for row in result["records"])
+
+    clock[0] += 3
+    result = request(app, "GET", order_path)[1]["execution"]
+    assert all(row["filled"] for row in result["records"])
+    assert request(app, "GET", f"{order_path}/open")[1]["orders"] == []
+    fills = request(app, "GET", f"/api/fills/{kind}")[1]["orders"]
+    assert len(fills) == len(result["records"]) and all(fill["result"] == "filled" for fill in fills)
+    assert sum(Decimal(fill["fill_amount"]) * Decimal("1.0015") for fill in fills if fill["side"] == "buy") <= 120000
+    assert provider.snapshot(kind)["holdings"] != before[kind]
+    assert all(provider.snapshot(key)["holdings"] == before[key] for key in KINDS if key != kind)
+    assert request(app, "POST", "/api/irp/orders/prepare", draft)[0] == 404
+    assert not (tmp_path / "history").exists()
 
 
 @pytest.mark.parametrize("demo", [True, False])

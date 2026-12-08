@@ -68,7 +68,7 @@
   async function loadFills(refresh=false){
     const id=++generation,requested=account;el('fills-refresh').disabled=true;el('fills-status').textContent='한투 거래 결과 조회 중…';
     try{const data=await get('/api/fills/'+requested+(refresh?'/refresh':''));if(id!==generation)return;fills=data.orders||data.entries||[];
-      fillStatus=data.status==='ok'?`${fills.length}건 · 동기화 ${new Date(data.as_of).toLocaleString('ko-KR')} · 체결 조회 ${data.start} ~ ${data.end}`:data.message;
+      fillStatus=data.env==='demo'?`모의 거래 ${fills.length}건`:data.status==='ok'?`${fills.length}건 · 동기화 ${new Date(data.as_of).toLocaleString('ko-KR')} · 체결 조회 ${data.start} ~ ${data.end}`:data.message;
       if(data.open_status==='error')fillStatus+=' · 현재 미체결 주문은 조회하지 못했습니다.';
       else if(requested==='irp'&&(data.status==='ok'||data.status==='partial'))fillStatus+=' · IRP는 당일 조회와 이전 저장분을 표시합니다.';
       if(data.status==='ok'&&!fills.length&&data.open_status!=='error')fillStatus+=' · 조회된 거래 결과가 없습니다.';
