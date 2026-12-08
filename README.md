@@ -1,12 +1,32 @@
 # Rebalancing Tool
 
-목표 비중과 보유 자산을 비교하고 리밸런싱에 필요한 수량을 계산하는 로컬 도구입니다. 브라우저와 CLI에서 실행할 수 있습니다. 한국투자증권 Open API 연결과 키 없이 쓰는 데모를 제공합니다.
+목표 비중에 맞추려면 종목별로 몇 주를 사고팔아야 하는지 계산하는 로컬 웹·CLI 도구입니다. 한국투자증권 계좌를 연결하거나, API 키 없이 가상 계좌로 체험할 수 있습니다.
+
+- 달러와 원화 자산을 합산해 총자산과 일별 추이를 확인합니다.
+- 사용할 현금과 총매수 한도를 설정하고, 현재·목표·거래 후 예상 비중을 비교합니다.
+- 종목별 주문 수량과 지정가, 예상 거래비용을 확인합니다.
+
+[데모 실행 방법](#데모-실행)
+
+## 화면 미리보기
+
+아래 화면은 데모 계좌로 촬영했습니다.
+
+### 자산 대시보드
+
+![원화와 달러를 합산한 총자산, 통화별 자산 카드, 일별 추이 그래프](docs/screenshots/dashboard.png)
+
+### 미국주식 리밸런싱
+
+![종목별 현재·목표·예상 비중 비교와 지정가 주문 계획](docs/screenshots/rebalance.png)
 
 ## 데모 실행
 
 Python 3.10 이상이 필요합니다. 아래는 macOS와 Linux에서 실행하는 방법입니다.
 
 ```sh
+git clone https://github.com/ingunbi/rebalancing-tool.git
+cd rebalancing-tool
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e .
