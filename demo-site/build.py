@@ -26,6 +26,28 @@ DEMO_BANNER = """    <div class="callout">
       <noscript>이 데모를 실행하려면 JavaScript를 켜 주세요.</noscript>
     </div>"""
 RESET_BUTTON = '      <button id="browser-demo-reset" class="btn small" type="button" disabled>데모 초기화</button>'
+RESET_DIALOG = """  <dialog id="browser-demo-reset-dialog" aria-labelledby="demo-reset-title" aria-describedby="demo-reset-summary">
+    <div class="modal">
+      <h2 id="demo-reset-title">데모 초기화</h2>
+      <p id="demo-reset-summary">이 탭의 가상 잔고를 처음 상태로 되돌리고 모의 주문·체결 기록을 지웁니다.</p>
+      <div role="radiogroup" aria-label="초기화 범위" style="display: grid; gap: 8px;">
+        <label class="callout">
+          <input id="demo-reset-trades" type="radio" name="demo-reset-scope" value="trades" checked autofocus>
+          <b>잔고·주문 내역만 초기화</b><br>저장한 목표 비중과 현금 설정을 계속 사용합니다.
+        </label>
+        <label class="callout">
+          <input id="demo-reset-defaults" type="radio" name="demo-reset-scope" value="defaults">
+          <b>목표 비중·현금 설정도 초기화</b><br>저장한 목표 비중, 현금 사용 방식, 총매수 한도도 기본값으로 돌립니다.
+        </label>
+      </div>
+      <p id="demo-reset-error" class="callout danger" role="alert" hidden></p>
+      <div class="modal-actions">
+        <button id="demo-reset-cancel" class="btn" type="button">취소</button>
+        <button id="demo-reset-apply" class="btn primary" type="button">초기화</button>
+      </div>
+    </div>
+  </dialog>
+"""
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data:; worker-src 'self'; connect-src 'self'; "
@@ -108,6 +130,7 @@ def build(output: Path) -> None:
     html = html.replace("__TOKEN__", "browser-demo").replace("__AUTH_ENABLED__", "false")
     html = html.replace('      <button id="logout"', RESET_BUTTON + '\n      <button id="logout"')
     html = html.replace('<main id="main-content" class="page">', '<main id="main-content" class="page">\n' + DEMO_BANNER)
+    html = html.replace("</body>", RESET_DIALOG + "</body>")
     (output / "index.html").write_text(html, encoding="utf-8")
     (output / ".nojekyll").touch()
     for name in ("browser-demo.js", "demo-worker.js"):
