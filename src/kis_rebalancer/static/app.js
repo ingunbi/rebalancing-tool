@@ -10,6 +10,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const homeCurrencyKey = "balance.home.display-currency";
 
 function initialHomeCurrency() {
+  if (window.browserDemoSetup) return "KRW";
   try { return localStorage.getItem(homeCurrencyKey) === "USD" ? "USD" : "KRW"; }
   catch { return "KRW"; }
 }
@@ -273,7 +274,9 @@ function renderHomeAmounts(data) {
 
 function selectHomeCurrency(currency) {
   state.homeCurrency = currency;
-  try { localStorage.setItem(homeCurrencyKey, currency); } catch { /* Display still works for this page. */ }
+  if (!window.browserDemoSetup) {
+    try { localStorage.setItem(homeCurrencyKey, currency); } catch { /* Display still works for this page. */ }
+  }
   if (state.home) renderHomeAmounts(state.home);
 }
 
@@ -472,14 +475,18 @@ function clearAccountConnection(kind) {
 
 function showAccountConnection(kind, enabled) {
   const prefix = connectionFormId(kind);
-  $(prefix).hidden = !enabled;
-  if (!enabled || kind === "us") return;
-  const products = {domestic: "01", pension: "22", irp: "29"};
-  const account = $(`${prefix}-account`);
-  account.setAttribute("pattern", `[0-9]{8}\\-?${products[kind] || "[0-9]{2}"}`);
-  account.placeholder = `12345678-${products[kind] || "01"}`;
-  $("pension-connect-env-field").hidden = kind !== "domestic";
-  $(`${prefix}-submit`).textContent = connectionAction(kind);
+  const form = $(prefix);
+  form.hidden = !enabled;
+  if (!enabled) return;
+  if (kind !== "us") {
+    const products = {domestic: "01", pension: "22", irp: "29"};
+    const account = $(`${prefix}-account`);
+    account.setAttribute("pattern", `[0-9]{8}\\-?${products[kind] || "[0-9]{2}"}`);
+    account.placeholder = `12345678-${products[kind] || "01"}`;
+    $("pension-connect-env-field").hidden = kind !== "domestic";
+    $(`${prefix}-submit`).textContent = connectionAction(kind);
+  }
+  window.browserDemoSetup?.prepareConnection(kind, form);
 }
 
 async function connectAccount(event, kind) {
@@ -497,7 +504,7 @@ async function connectAccount(event, kind) {
   $(`${prefix}-key`).value = $(`${prefix}-secret`).value = "";
   error.hidden = true;
   button.disabled = true;
-  button.textContent = "한투 계좌 확인 중…";
+  button.textContent = window.browserDemoSetup ? "가상 계좌 확인 중…" : "한투 계좌 확인 중…";
   try {
     await api("POST", `/api/accounts/${kind}/connect`, data);
     state.homeAt = 0;

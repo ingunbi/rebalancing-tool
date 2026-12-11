@@ -311,3 +311,91 @@ test('KR demo buy-only uses cash without selling and keeps IRP comparison-only',
   await expect(rows.locator('.tag.sell').first()).toBeVisible();
   expect(unexpectedRequests).toEqual([]);
 });
+
+test('first-connection demo opens all five forms with isolated sample accounts', async ({ page, baseURL }) => {
+  const unexpectedRequests = await openDemo(page, baseURL, 'us');
+  const usEditor = page.locator('#preferences-form');
+  const usWeight = usEditor.getByLabel('SPYM 목표 비중 (%)', { exact: true });
+  const krEditor = page.locator('#irp-form');
+  const krLimit = krEditor.locator('#irp-buy-limit');
+  const selectAccount = view => page.locator(`.nav-link[data-view="${view}"]`).click();
+  const demoPreferences = () => page.evaluate(() => Object.fromEntries(
+    Object.entries(localStorage).filter(([key]) => key === 'balance.public-demo.us-preferences.v1' || key.includes('.draft.v1.')),
+  ));
+
+  await usWeight.fill('45');
+  await usEditor.getByRole('button', { name: '저장하고 다시 비교', exact: true }).click();
+  await expect(usEditor.locator('#editor-message')).toHaveText('설정을 저장하고 다시 비교했습니다.');
+  await selectAccount('domestic');
+  await krLimit.fill('1234');
+  await krEditor.getByRole('button', { name: '저장하고 다시 비교', exact: true }).click();
+  await expect(krEditor.locator('#irp-message')).toContainText('설정을 서버에 저장했습니다.');
+  const ordinaryDemoPreferences = await demoPreferences();
+  expect(Object.keys(ordinaryDemoPreferences)).toHaveLength(2);
+  await expect(page.locator('#browser-demo-setup-link')).toHaveAttribute('href', /[?]setup=1(?:#|$)/);
+
+  await page.goto('/demo.html?setup=1#us');
+  await expect(page.getByRole('button', { name: '연결 체험 다시 시작', exact: true })).toBeEnabled({ timeout: 45_000 });
+
+  for (const [view, productCode] of [['us', '01'], ['domestic', '01'], ['isa', '01'], ['pension', '22'], ['irp', '29']]) {
+    await test.step(view, async () => {
+      const us = view === 'us';
+      if (!us) await selectAccount(view);
+      await expect(page).toHaveURL(new RegExp(`[?]setup=1#${view}$`));
+      const prefix = us ? 'us-connect' : 'pension-connect';
+      const form = page.locator(`#${prefix}`);
+      const accountNumber = form.locator(`#${prefix}-account`);
+      const appKey = form.locator(`#${prefix}-key`);
+      const appSecret = form.locator(`#${prefix}-secret`);
+      const environment = form.getByRole('combobox', { name: '거래 환경' });
+      await expect(form).toBeVisible();
+      await expect(accountNumber).toHaveValue(`00000000-${productCode}`);
+      await expect(appKey).toHaveValue('DEMO_APP_KEY');
+      await expect(appSecret).toHaveValue('DEMO_APP_SECRET');
+      for (const field of [accountNumber, appKey, appSecret]) {
+        await expect(field).toHaveJSProperty('readOnly', true);
+      }
+      if (us || view === 'domestic') {
+        await expect(environment).toBeVisible();
+        await expect(environment).toBeDisabled();
+        await expect(environment).toHaveValue('mock');
+      } else {
+        await expect(environment).toBeHidden();
+      }
+
+      await form.locator('button[type="submit"]').click();
+      await expect(form).toBeHidden();
+      await expect(page.locator(us ? '#plan-view' : '#account-data')).toBeVisible();
+
+      if (us) {
+        await expect(usWeight).toHaveValue(/^50(?:\.0+)?$/);
+        await usWeight.fill('55');
+        await usEditor.getByRole('button', { name: '저장하고 다시 비교', exact: true }).click();
+        await expect(usEditor.locator('#editor-message')).toHaveText('설정을 저장하고 다시 비교했습니다.');
+      } else if (view === 'domestic') {
+        await expect(krLimit).toHaveValue('');
+        await krLimit.fill('2345');
+        await krEditor.getByRole('button', { name: '저장하고 다시 비교', exact: true }).click();
+        await expect(krEditor.locator('#irp-message')).toContainText('설정을 서버에 저장했습니다.');
+      } else if (view === 'irp') {
+        await expect(page.locator('#kr-order-prepare')).toBeHidden();
+      }
+    });
+  }
+
+  await page.getByRole('button', { name: '연결 체험 다시 시작', exact: true }).click();
+  await expect(page.locator('#pension-connect')).toBeVisible({ timeout: 45_000 });
+  await expect(page.locator('#pension-connect-account')).toHaveValue('00000000-29');
+  const back = page.getByRole('link', { name: '일반 데모로 돌아가기', exact: true });
+  await back.click();
+  await expect(page.locator('#pension-connect')).toBeHidden();
+  await expect(page.locator('#account-data')).toBeVisible({ timeout: 45_000 });
+  expect(new URL(page.url()).searchParams.has('setup')).toBe(false);
+
+  await selectAccount('us');
+  await expect(usWeight).toHaveValue('45');
+  await selectAccount('domestic');
+  await expect(krLimit).toHaveValue('1,234');
+  expect(await demoPreferences()).toEqual(ordinaryDemoPreferences);
+  expect(unexpectedRequests).toEqual([]);
+});

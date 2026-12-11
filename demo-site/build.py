@@ -21,8 +21,9 @@ PYODIDE_SHA512 = "74Wq1kXOC+CCEzAfxuRAO701nAcCMLjf8NrwvWpu8S41dVMXwXmLQ05dYB+F4e
 DOTENV = "https://files.pythonhosted.org/packages/14/1b/a298b06749107c305e1fe0f814c6c74aea7b2f1e10989cb30f544a1b3253/python_dotenv-1.2.1-py3-none-any.whl"
 DOTENV_SHA256 = "b81ee9561e9ca4004139c6cbba3a238c32b03e4894671e181b671e8cb8425d61"
 RUNTIME_FILES = ("pyodide.mjs", "pyodide.asm.mjs", "pyodide.asm.wasm", "pyodide-lock.json", "python_stdlib.zip")
-DEMO_BANNER = """    <div class="callout">
+DEMO_BANNER = """    <div class="callout" style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 14px">
       <span id="browser-demo-status" role="status">공개 데모 · 가상 계좌를 불러오고 있습니다. 첫 접속은 조금 걸릴 수 있습니다.</span>
+      <a id="browser-demo-setup-link" class="btn small" href="?setup=1#us">최초 계좌 연결 체험</a>
       <noscript>이 데모를 실행하려면 JavaScript를 켜 주세요.</noscript>
     </div>"""
 RESET_BUTTON = '      <button id="browser-demo-reset" class="btn small" type="button" disabled>데모 초기화</button>'

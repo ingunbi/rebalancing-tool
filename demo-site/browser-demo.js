@@ -3,11 +3,16 @@
 (() => {
   const fetchAsset = window.fetch.bind(window);
   const pending = new Map();
+  const setupPreview = new URLSearchParams(location.search).get("setup") === "1";
+  const previewProducts = { us: "01", domestic: "01", isa: "01", pension: "22", irp: "29" };
+  const linkedInPreview = new Set();
   const resetKey = "balance.public-demo.reset";
   const usPreferencesKey = "balance.public-demo.us-preferences.v1";
   const token = document.querySelector('meta[name="rebalancer-token"]').content;
   const apiHeaders = { "Content-Type": "application/json", "X-Rebalancer-Token": token };
-  const readyText = "공개 데모 · 가상 잔고와 시세로 체험하세요. 모의 주문은 이 탭에서만 처리되며 IRP는 비중을 비교할 수 있습니다.";
+  const setupText = "실제 계좌 정보는 필요하지 않습니다. 입력된 예시 정보로 이 탭에서만 가상 계좌를 연결합니다.";
+  const readyText = setupPreview ? `최초 계좌 연결 체험 · ${setupText}`
+    : "공개 데모 · 가상 잔고와 시세로 체험하세요. 모의 주문은 이 탭에서만 처리되며 IRP는 비중을 비교할 수 있습니다.";
   let worker;
   let failed = false;
   let nextId = 0;
@@ -17,8 +22,10 @@
   let resetState = null;
 
   try {
-    resetState = JSON.parse(sessionStorage.getItem(resetKey));
-    sessionStorage.removeItem(resetKey);
+    if (!setupPreview) {
+      resetState = JSON.parse(sessionStorage.getItem(resetKey));
+      sessionStorage.removeItem(resetKey);
+    }
   } catch {
     // Some browsers disable session storage.
   }
@@ -43,6 +50,98 @@
         body: options.body || "",
       });
     });
+  }
+
+  if (setupPreview) {
+    window.browserDemoSetup = {
+      prepareConnection(kind, form) {
+        const sample = {
+          account: `00000000-${previewProducts[kind]}`,
+          key: "DEMO_APP_KEY",
+          secret: "DEMO_APP_SECRET",
+        };
+        for (const [name, value] of Object.entries(sample)) {
+          const input = form.querySelector(`#${form.id}-${name}`);
+          input.value = value;
+          input.readOnly = true;
+          if (input.type === "password") input.autocomplete = "new-password";
+        }
+        const environment = form.querySelector(`#${form.id}-env`);
+        environment.value = "mock";
+        environment.disabled = true;
+        if (kind === "us") {
+          document.querySelector("#setup h2").textContent = "미국주식 계좌 연결 전";
+          for (const item of document.querySelectorAll("#setup .steps-list, #setup-retry, #setup > p:not(#setup-error)")) {
+            item.hidden = true;
+          }
+        } else {
+          form.querySelector("a").hidden = true;
+        }
+      },
+    };
+  }
+
+  function unlinkedPreview(kind) {
+    return {
+      kind, configured: false, can_connect: true, status: "unconfigured", env: null, account: null,
+      holdings: [], holding_count: null, totals: null, notes: [], as_of: null, setup_message: setupText,
+      read_only: kind === "irp",
+    };
+  }
+
+  function previewOverview(overview) {
+    const accounts = overview.accounts.map(account => linkedInPreview.has(account.kind)
+      ? account : { ...account, ...unlinkedPreview(account.kind) });
+    const currencyTotals = overview.currency_totals.map(({ currency }) => {
+      const group = accounts.filter(account => account.currency === currency);
+      const linked = group.filter(account => account.configured);
+      const sum = field => {
+        const values = linked.map(account => account.totals?.[field]).filter(value => value != null);
+        return values.length ? values.reduce((total, value) => total + Number(value), 0) : null;
+      };
+      return {
+        currency, holdings_value: sum("holdings_value"), cash: sum("cash"), total_value: sum("total_value"),
+        available_count: linked.length, expected_count: group.length,
+        partial: group.some(account => account.status !== "ok"),
+      };
+    });
+    const usdTotal = currencyTotals.find(item => item.currency === "USD")?.total_value;
+    const krwTotal = currencyTotals.find(item => item.currency === "KRW")?.total_value;
+    const rate = Number(overview.exchange_rate?.krw_per_usd);
+    const combined = rate > 0 && usdTotal != null && krwTotal != null
+      ? { KRW: usdTotal * rate + krwTotal, USD: usdTotal + krwTotal / rate,
+          partial: currencyTotals.some(item => item.partial) } : null;
+    const summary = {
+      available_count: accounts.filter(account => ["ok", "partial"].includes(account.status)).length,
+      configured_count: accounts.filter(account => account.configured).length,
+      error_count: accounts.filter(account => account.status === "error").length,
+      unconfigured_count: accounts.filter(account => account.status === "unconfigured").length,
+    };
+    return { ...overview, accounts, currency_totals: currencyTotals, combined_total: combined, summary };
+  }
+
+  async function previewRequest(path, options) {
+    const method = options.method || "GET";
+    const match = /^\/api\/accounts\/([a-z]+)(\/connect)?$/.exec(path);
+    if (match && Object.hasOwn(previewProducts, match[1])) {
+      const [, kind, connect] = match;
+      if (method === "POST" && connect) {
+        // The example form is entirely local. Do not inspect, forward or persist its payload.
+        linkedInPreview.add(kind);
+        return jsonResponse({ account: "데모 계좌" });
+      }
+      if (method === "GET" && !connect && !linkedInPreview.has(kind)) {
+        return jsonResponse(unlinkedPreview(kind));
+      }
+    }
+    if (method === "GET" && path === "/api/status" && !linkedInPreview.has("us")) {
+      return jsonResponse({ setup_error: setupText, can_connect: true });
+    }
+    if (method === "GET" && path === "/api/overview" && linkedInPreview.size < Object.keys(previewProducts).length) {
+      const response = await demoRequest(path, options);
+      return response.ok ? jsonResponse(previewOverview(await response.json())) : response;
+    }
+    return demoRequest(path, options);
   }
 
   function readSavedUsPreferences() {
@@ -98,13 +197,34 @@
   }
 
   document.addEventListener("DOMContentLoaded", () => {
+    const reset = document.getElementById("browser-demo-reset");
+    const setupLink = document.getElementById("browser-demo-setup-link");
+    if (setupLink) {
+      const updateSetupLink = () => {
+        const target = new URL(location.href);
+        if (setupPreview) target.searchParams.delete("setup");
+        else target.searchParams.set("setup", "1");
+        setupLink.href = target.href;
+      };
+      setupLink.textContent = setupPreview ? "일반 데모로 돌아가기" : "최초 계좌 연결 체험";
+      updateSetupLink();
+      window.addEventListener("hashchange", updateSetupLink);
+    }
+    if (setupPreview) {
+      reset.textContent = "연결 체험 다시 시작";
+      reset.addEventListener("click", () => {
+        document.body.dataset.browserDemoReset = "true";
+        location.reload();
+      });
+      return;
+    }
     const dialog = document.getElementById("browser-demo-reset-dialog");
     const trades = document.getElementById("demo-reset-trades");
     const defaults = document.getElementById("demo-reset-defaults");
     const cancel = document.getElementById("demo-reset-cancel");
     const apply = document.getElementById("demo-reset-apply");
     const error = document.getElementById("demo-reset-error");
-    document.getElementById("browser-demo-reset").addEventListener("click", () => {
+    reset.addEventListener("click", () => {
       trades.checked = true;
       error.hidden = true;
       dialog.showModal();
@@ -129,11 +249,12 @@
     });
   }, { once: true });
 
+  function jsonResponse(body, status = 200) {
+    return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  }
+
   function unavailable() {
-    return new Response(JSON.stringify({ error: "데모를 열지 못했습니다. 페이지를 새로고침해 주세요." }), {
-      status: 503,
-      headers: { "Content-Type": "application/json" },
-    });
+    return jsonResponse({ error: "데모를 열지 못했습니다. 페이지를 새로고침해 주세요." }, 503);
   }
 
   function stop() {
@@ -146,7 +267,7 @@
     finishStartup(false);
   }
 
-  const preferences = resetState?.scope === "defaults"
+  const preferences = setupPreview || resetState?.scope === "defaults"
     ? null : resetState?.preferences ?? readSavedUsPreferences();
   const restore = startup.then(async ready => {
     if (!ready || !preferences) return ready;
@@ -189,6 +310,7 @@
   window.fetch = (input, options = {}) => {
     if (typeof input !== "string" || !input.startsWith("/api/")) return fetchAsset(input, options);
     return restore.then(async () => {
+      if (setupPreview) return failed ? unavailable() : previewRequest(input, options);
       const response = await demoRequest(input, options);
       if (input === "/api/preferences" && options.method === "POST" && response.ok) {
         await rememberUsPreferences(response);
