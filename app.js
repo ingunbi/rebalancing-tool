@@ -15,6 +15,9 @@ function initialHomeCurrency() {
 }
 
 const state = {
+  fillCells: new Map(),
+  fillTimer: null,
+  fillExecId: null,
   status: null,
   plan: null,
   planAt: 0,
@@ -100,7 +103,6 @@ function pp(x) {
   return `${v > 0 ? "+" : "−"}${Math.abs(v).toFixed(2)}%p`;
 }
 const sideText = (side) => (side === "buy" ? "매수" : "매도");
-const clock = (d) => d.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
 
 function showAlert(message) {
   const el = $("alert");
@@ -148,7 +150,7 @@ function setViewFromHash() {
   $("us-view").hidden = view !== "us";
   $("account-view").hidden = view === "us" || view === "home";
   $("view-currency").textContent = view === "home" ? "USD · KRW" : view === "us" ? "USD" : "KRW";
-  $("view-breadcrumb").textContent = view === "home" ? "전체 계좌" : view === "us" ? "미국주식 리밸런싱" : `${accountTitles[view]} 조회`;
+  $("view-breadcrumb").textContent = view === "home" ? "전체 계좌" : view === "us" ? "미국주식 리밸런싱" : `${accountTitles[view]} 리밸런싱`;
   document.querySelectorAll(".nav-link[data-view]").forEach((link) => {
     if (link.dataset.view === view) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
@@ -166,8 +168,7 @@ function setViewFromHash() {
     $("market").hidden = true;
     $("env-badge").hidden = true;
     $("account").textContent = "";
-    $("account-title").textContent = Object.hasOwn(accountTitles, view) ? `${accountTitles[view]} 리밸런싱` : `${accountTitles[view]} 조회`;
-    $("account-eyebrow").textContent = "한국투자증권 · 조회 및 리밸런싱";
+    $("account-title").textContent = `${accountTitles[view]} 리밸런싱`;
     $("account-description").textContent = accountDescriptions[view];
     const canOrder = siteOrderKinds.has(view);
     $("account-capability").textContent = canOrder ? "사이트 지정가 주문" : "사이트에서 리밸런싱 비교";
@@ -247,7 +248,7 @@ function renderHomeAmounts(data) {
     const inKrw = currency === "USD" && converted != null;
     const formatAmount = value => homeConvertedAmount(value, currency, converted);
     const caption = !total || total.total_value == null ? "합계 확인 전" : total.partial ? "확인된 금액 합계 · 일부 금액 미확인" : "조회된 자산 합계";
-    return h("section", { class: `home-currency-card ${currency.toLowerCase()}`, "aria-label": `${currency} 조회 자산` },
+    return h("section", { class: "card", "aria-label": `${currency} 조회 자산` },
       h("div", { class: "home-currency-head" },
         h("span", {}, currency === "USD" ? "달러 자산" : "원화 자산"), h("span", { class: "currency-chip" }, inKrw ? "KRW 환산" : currency)),
       h("div", { class: "home-total-value" }, formatAmount(total?.total_value)),
@@ -307,7 +308,7 @@ function renderHomeAccount(a, rate) {
         h("div", {}, h("dt", {}, a.cash_label || "조회 현금"), h("dd", {}, formatAmount(t?.cash))),
         h("div", {}, h("dt", {}, "평가손익"), h("dd", { class: Number(t?.pnl) > 0 ? "buy" : Number(t?.pnl) < 0 ? "sell" : "" }, `${Number(t?.pnl) > 0 ? "+" : ""}${formatAmount(t?.pnl)}`)))
     : h("p", { class: "home-account-message" }, a.error || a.setup_message || "계좌를 연결하면 자산과 현황을 확인할 수 있습니다.");
-  return h("article", { class: `home-account-card ${a.configured ? "connected" : "pending"}`, "data-kind": a.kind },
+  return h("article", { class: "card home-account-card", "data-kind": a.kind },
     h("div", { class: "home-account-head" },
       h("span", { class: `home-account-icon ${a.kind}`, "aria-hidden": "true" }, homeSymbols[a.kind]),
       h("div", { class: "home-account-name" }, h("h3", {}, homeTitles[a.kind]), h("span", {}, a.account || "한국투자증권")),
@@ -807,7 +808,7 @@ function renderPlan(p) {
   $("no-sell").checked = !p.allow_sell;
   $("plan-meta").textContent = state.execId
     ? "확인한 계획의 주문 진행 상황을 보여드립니다."
-    : `${clock(new Date(state.planAt))} 조회 · 미국주식 · USD 기준`;
+    : `조회 ${dateTime(state.planAt)} · 한국시간 · USD 기준`;
 
   $("stat-total").textContent = usd(p.total_value);
   $("stat-total-sub").textContent = Number(p.reserved_cash) > 0 ? `별도 보유 현금 ${usd(p.reserved_cash)} 제외` : "목표 종목 평가액 + 사용할 현금";
@@ -1077,47 +1078,86 @@ function ordersTable(orders, money = usd, management = null) {
   );
 }
 
+let orderChangeSession = 0;
+
 function openOrderChange(management, order, action, money) {
+  const session = ++orderChangeSession;
   const dialog = $("order-change-dialog");
   const price = $("order-change-price");
   const submit = $("order-change-submit");
   const close = $("order-change-close");
   const status = $("order-change-status");
   const estimate = $("order-change-estimate");
+  const quick = $("order-change-quick");
+  const best = $("order-change-best");
+  const marketButton = $("order-change-market");
+  const book = $("order-change-book");
   const amend = action === "amend";
   const label = amend ? "가격 정정" : "잔량 취소";
   const route = `/api/${management.kind}/orders/change`;
+  const ref = { order_no: order.order_no, symbol: order.symbol, date: order.date };
   let busy = false;
   let finished = false;
+  let market = false;
+  let quote = null;
   $("order-change-title").textContent = label;
   $("order-change-details").textContent = `${management.account} · ${order.name || order.symbol} · ${sideText(order.side)} 미체결 ${qty(order.remaining_qty)}주`;
   $("order-change-original-price").textContent = `주문번호 ${order.order_no} · 기존 주문가 ${money(order.price)}`;
   $("order-change-price-field").hidden = !amend;
+  quick.hidden = book.hidden = !amend;
+  marketButton.hidden = management.kind === "us";
+  marketButton.setAttribute("aria-pressed", "false");
+  best.disabled = true;
+  best.textContent = "상대 1호가";
+  book.textContent = amend ? "현재 호가를 확인하는 중…" : "";
   price.value = amend ? String(order.price) : "";
   status.textContent = "";
   status.className = "small";
-  submit.textContent = `${label} 접수`;
-  submit.disabled = amend;
   close.disabled = false;
   close.onclick = () => dialog.close();
   dialog.oncancel = event => { if (busy) event.preventDefault(); };
-  const validPrice = () => !amend || (Number(price.value) > 0 && Number(price.value) !== Number(order.price));
-  price.oninput = () => {
-    submit.disabled = busy || finished || !validPrice();
+  const validPrice = () => !amend || market || (Number(price.value) > 0 && Number(price.value) !== Number(order.price));
+  const sync = () => {
+    const locked = busy || finished;
+    submit.textContent = market ? "시장가 정정 접수" : `${label} 접수`;
+    submit.disabled = locked || !validPrice();
+    price.disabled = locked || market;
+    best.disabled = locked || !quote;
+    marketButton.disabled = locked;
+    marketButton.setAttribute("aria-pressed", String(market));
     estimate.hidden = !amend || !validPrice();
-    estimate.textContent = estimate.hidden ? "" : `정정 후 잔량 주문금액 ${money(Number(price.value) * Number(order.remaining_qty))} · 수수료 제외`;
+    if (market) {
+      estimate.textContent = `남은 ${qty(order.remaining_qty)}주를 시장가로 바꿉니다. 바로 체결되며 체결가는 그때의 호가에 따라 달라집니다.`;
+    } else if (!estimate.hidden) {
+      const value = Number(price.value);
+      const crosses = quote && (order.side === "sell" ? value <= Number(quote.price) : value >= Number(quote.price));
+      const short = crosses && Number(quote.qty_at_price) < Number(order.remaining_qty);
+      estimate.textContent = `정정 후 잔량 주문금액 ${money(value * Number(order.remaining_qty))} · 수수료 제외` +
+        (crosses ? ` · 상대 호가에 닿아 바로 체결될 수 있는 가격입니다${short ? ` (1호가 잔량 ${qty(quote.qty_at_price)}주라 일부는 남을 수 있음)` : ""}` : "");
+    }
   };
-  price.oninput();
+  price.oninput = sync;
+  best.onclick = () => {
+    if (!quote) return;
+    market = false;
+    price.value = quote.price;
+    sync();
+  };
+  marketButton.onclick = () => {
+    market = !market;
+    sync();
+  };
   submit.onclick = async () => {
     if (busy || finished || !validPrice()) return;
     busy = true;
-    price.disabled = close.disabled = submit.disabled = true;
+    close.disabled = true;
+    sync();
     status.textContent = "한투에서 현재 잔량을 확인하는 중…";
     let submitting = false;
     try {
       const { ticket_id } = await api("POST", `${route}/prepare`, {
-        action, order_no: order.order_no, symbol: order.symbol, date: order.date,
-        remaining_qty: order.remaining_qty, old_price: order.price, ...(amend ? { price: price.value } : {}),
+        action: market ? "market" : action, ...ref,
+        remaining_qty: order.remaining_qty, old_price: order.price, ...(amend && !market ? { price: price.value } : {}),
       });
       submitting = true;
       const result = await api("POST", `${route}/execute`, { ticket_id, confirm: true });
@@ -1131,14 +1171,25 @@ function openOrderChange(management, order, action, money) {
     } finally {
       busy = false;
       close.disabled = false;
-      price.disabled = finished;
-      submit.disabled = finished || !validPrice();
+      sync();
       management.refresh();
     }
   };
-  price.disabled = false;
+  sync();
   dialog.showModal();
-  if (amend) price.focus();
+  if (amend) {
+    price.focus();
+    api("POST", `${route}/quote`, ref).then(result => {
+      if (session !== orderChangeSession || !dialog.open || finished) return;
+      quote = result;
+      const level = (name, side) => side ? `${name} ${money(side.price)} (${qty(side.qty)}주)` : `${name} 없음`;
+      book.textContent = `${level("매수 1호가", result.bid)} · ${level("매도 1호가", result.ask)}`;
+      best.textContent = `상대 1호가 ${money(result.price)}`;
+      sync();
+    }).catch(error => {
+      if (session === orderChangeSession && dialog.open) book.textContent = `호가를 확인하지 못했습니다: ${error.message}`;
+    });
+  }
 }
 
 async function loadOrders() {
@@ -1235,6 +1286,44 @@ function setStep(step, st, detail) {
   const li = document.querySelector(`.stepper [data-step="${step}"]`);
   li.dataset.state = st;
   li.querySelector(".step-detail").textContent = detail || "";
+  if (step === "buy" && ["skip", "fail"].includes(st) && !state.fillCells?.size) {
+    setStep("buy-fill", "skip", "체결을 확인할 매수 없음");
+  }
+}
+
+function fillTag(filled, ordered) {
+  const label = filled >= ordered ? "체결" : filled > 0 ? `일부 체결 ${qty(filled)}/${qty(ordered)}주` : "접수 · 미체결";
+  return h("span", { class: `tag ${filled >= ordered ? "ok" : "pending"}` }, label);
+}
+
+function scheduleUsFills(delay = 1500) {
+  clearTimeout(state.fillTimer);
+  if (state.fillCells?.size) state.fillTimer = setTimeout(refreshUsFills, delay);
+}
+
+async function refreshUsFills() {
+  const execId = state.fillExecId;
+  if (!execId || !state.fillCells?.size) return;
+  try {
+    const result = await api("GET", `/api/execute/${execId}/fills`);
+    if (execId !== state.fillExecId) return;
+    if (result.status !== "ok") {
+      setStep("buy-fill", "skip", "체결 내역은 거래 이력에서 확인하세요.");
+      return;
+    }
+    let done = 0;
+    for (const [orderNo, cell] of state.fillCells) {
+      const filled = Number(result.fills[orderNo] || 0);
+      cell.td.replaceChildren(fillTag(filled, cell.qty));
+      if (filled >= cell.qty) done++;
+    }
+    const all = done === state.fillCells.size;
+    setStep("buy-fill", all ? "done" : "active",
+      all ? "매수 전량 체결 확인" : `${state.fillCells.size}건 중 ${done}건 전량 체결 · 체결 대기 중`);
+    if (!all) scheduleUsFills(20000);
+  } catch {
+    if (execId === state.fillExecId) scheduleUsFills(30000);
+  }
 }
 
 function addResults(results) {
@@ -1243,19 +1332,29 @@ function addResults(results) {
   const table = $("exec-results");
   table.hidden = false;
   table.tBodies[0].append(
-    ...results.map((r) =>
-      h(
+    ...results.map((r) => {
+      const result = h("td", { "data-label": "접수 결과" }, h("span", { class: `tag ${r.ok ? "ok" : "fail"}` }, r.ok ? "접수" : "실패"));
+      if (r.ok && r.order_no && r.side === "buy") {
+        // 실행이 끝나면 execId가 비워지므로 체결 확인용으로 따로 기억합니다.
+        state.fillExecId = state.execId;
+        state.fillCells.set(r.order_no, { td: result, qty: Number(r.qty) });
+      }
+      return h(
         "tr",
         {},
         h("td", { "data-label": "구분" }, h("span", { class: `tag ${r.side}` }, sideText(r.side))),
         h("td", { class: "sym cell-primary", "data-label": "종목" }, r.symbol),
         h("td", { class: "num", "data-label": "수량" }, `${qty(r.qty)}주`),
         h("td", { class: "num", "data-label": "지정가" }, usd(r.limit_price)),
-        h("td", { "data-label": "접수 결과" }, h("span", { class: `tag ${r.ok ? "ok" : "fail"}` }, r.ok ? "접수" : "실패")),
+        result,
         h("td", { class: `result-message cell-wide ${r.ok ? "" : "muted"}`, "data-label": r.ok ? "주문번호" : "안내" }, r.ok ? r.order_no : r.message),
-      ),
-    ),
+      );
+    }),
   );
+  if (state.fillCells.size) {
+    setStep("buy-fill", "active", "매수 체결을 확인하는 중…");
+    scheduleUsFills();
+  }
 }
 
 function setChoices(...nodes) {
@@ -1264,6 +1363,9 @@ function setChoices(...nodes) {
 
 function resetExecCard(p) {
   state.results = [];
+  clearTimeout(state.fillTimer);
+  state.fillCells = new Map();
+  state.fillExecId = null;
   $("exec").hidden = false;
   $("exec-env").textContent = ENV[p.env].banner(p.account);
   $("exec-results").hidden = true;
@@ -1271,7 +1373,7 @@ function resetExecCard(p) {
   $("exec-done").hidden = true;
   $("exec-summary").hidden = true;
   setChoices();
-  for (const s of ["sell", "wait", "buy"]) setStep(s, "todo", "");
+  for (const s of ["sell", "wait", "buy", "buy-fill"]) setStep(s, "todo", "");
   if (state.view === "us") $("exec").scrollIntoView({ block: "start", behavior: "smooth" });
 }
 

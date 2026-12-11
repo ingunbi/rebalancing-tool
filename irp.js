@@ -69,18 +69,17 @@
     const saved = useDefaults ? null : window.sharedSettings.get(draftKey);
     el('irp-targets').replaceChildren();
     el('irp-target-editors').replaceChildren();
-    const targets = Array.isArray(saved?.targets) ? saved.targets.slice(0,30).filter(t=>t&&typeof t==='object')
-      : account.env === 'demo' ? window.ISA_TARGETS.targets.map(t=>({...t})) : [];
+    const targets = Array.isArray(saved?.targets) ? saved.targets.slice(0,30).filter(t=>t&&typeof t==='object') : window.ISA_TARGETS.targets.map(t=>({...t}));
     const known = new Set(targets.map(t=>t.symbol));
-    (account.holdings || []).forEach(p=>{if(!known.has(p.symbol))targets.push({symbol:p.symbol,name:p.name,weight:account.env === 'demo' ? 0 : ''});});
-    if (!targets.length) targets.push({weight: ''});
+    (account.holdings || []).forEach(p=>{if(!known.has(p.symbol))targets.push({symbol:p.symbol,name:p.name,weight:0});});
+    if (!targets.length) targets.push({});
     targets.forEach(addRow);
     el('irp-cash-mode').value = ['deposit','amount','simulation'].includes(saved?.cash_mode) ? saved.cash_mode : 'deposit';
     el('irp-cash').value = saved?.cash ?? 0;
     el('irp-buy-limit').value = saved?.buy_limit ?? '';
     el('irp-fee').value = saved?.fee_pct ?? '0.02';
     controls(); invalidate();
-    el('irp-message').textContent = saved ? '서버에 저장한 설정을 불러왔습니다.' : account.env === 'demo' ? '데모용 목표 비중을 적용했습니다.' : '목표 종목과 비중을 입력한 뒤 비교해 주세요.';
+    el('irp-message').textContent = saved ? '서버에 저장한 설정을 불러왔습니다.' : '기본 목표 비중을 적용했습니다. 추가 보유 종목은 0%로 표시합니다.';
   }
   window.renderIrpPlanner = async data => {
     const renderRequest=++renderId;
@@ -93,13 +92,12 @@
     const key = `balance.${data.kind}.draft.v1.${data.env}.${data.account}`;
     account = data;
     root.setAttribute('aria-label', `${names[data.kind]} 리밸런싱 비교`);
-    el('irp-kind-label').textContent = `YOUR PLAN · ${names[data.kind]}`;
     el('irp-defaults').hidden = false;
 
     if (draftKey !== key) { draftKey = key; el('irp-advanced').open=false; restore(); }
     else {
       const known = new Set(rows().map(t=>t.symbol));
-      data.holdings.forEach(p=>{if(!known.has(p.symbol))addRow({symbol:p.symbol,name:p.name,weight:data.env === 'demo' ? 0 : ''});});
+      data.holdings.forEach(p=>{if(!known.has(p.symbol))addRow({symbol:p.symbol,name:p.name,weight:0});});
       invalidate();
     }
     showCashBasis(data);
@@ -125,39 +123,13 @@
     }
     if (result.buy_budget != null) {
       const basis = result.buy_budget_live ? '한투 주문가능금액' : '비교에 사용한 현금';
-      if (result.buy_budget_current_only) {
-        el('kr-stat-buy-sub').textContent = result.orderable_cash == null
-          ? '현재 매수 가능 수량은 종목별 주문 계획을 확인하세요.'
-          : `현재 매수 예산 ${money(result.buy_budget)} · 한투 주문가능현금 ${money(result.orderable_cash)}`;
-      } else {
-        el('kr-stat-buy-sub').textContent = result.sale_proceeds_only ? `예상 매수 예산 ${money(result.buy_budget)} · 매도대금만 반영`
-          : `예상 매수 예산 ${money(result.buy_budget)} · ${basis}${sellCount ? '과 예상 매도대금 반영' : ' 기준'}`;
-      }
+      el('kr-stat-buy-sub').textContent = result.sale_proceeds_only ? `예상 매수 예산 ${money(result.buy_budget)} · 매도대금만 반영`
+        : `예상 매수 예산 ${money(result.buy_budget)} · ${basis}${sellCount ? '과 예상 매도대금 반영' : ' 기준'}`;
       if (result.buy_limit != null) el('kr-stat-buy-sub').textContent += ` · 설정 한도 ${money(result.buy_limit)}`;
     }
     el('irp-result-basis').textContent = `${result.simulation ? '입금 예정 금액을 가정한 비교' : '조회 잔고 기준 비교'} · ${new Date(result.as_of).toLocaleString('ko-KR')} · 최종 주문 조건은 확인창에서 확인하세요.`;
-    if (result.buy_budget_current_only) {
-      el('irp-result-basis').textContent = '거래 후 비중은 계획된 매도와 한투에서 조회한 현재 매수 가능 수량을 기준으로 합니다.';
-    }
-    const sale = result.after_sale;
-    const saleNote = el('irp-after-sale');
-    saleNote.hidden = !sale;
-    if (sale) {
-      saleNote.textContent = `비용 차감 후 예상 매도대금 ${money(sale.net_sells)} · 매도 후 예상 매수 예산 ${money(sale.buy_budget)} · 예상 매수 비용 ${money(sale.buy_cost)}. 목표 비중에 더 부족한 종목부터 매수 예산을 배정했습니다. 매도대금이 반영되면 한투 앱에서 순서와 실제 가능 수량을 확인해 주세요.`;
-    }
     const rows = result.rows.map(row => {
-      let note = row.excluded_buy_qty ? `매수 제외 ${row.excluded_buy_qty}주` : '';
-      if (result.buy_budget_current_only && row.target_qty > row.qty) {
-        const targetBuy = row.target_qty - row.qty;
-        const nowRank = row.buy_now_rank ? ` ${row.buy_now_rank}순위` : '';
-        const parts = [`목표 매수 ${targetBuy}주`, row.buy_now_qty == null ? '현재 수량 조회 불가' : `현재 매수 가능 ${row.buy_now_qty}주${nowRank}`];
-        if (row.buy_after_sale_qty != null) {
-          const rank = row.after_sale_buy_rank ? ` ${row.after_sale_buy_rank}순위` : '';
-          parts.push(`매도 후${rank} 예상 ${row.buy_after_sale_qty}주`);
-          if (row.buy_after_sale_qty < targetBuy) parts.push(`예산 부족 ${targetBuy - row.buy_after_sale_qty}주`);
-        }
-        note = parts.join(' · ');
-      }
+      const note = row.excluded_buy_qty ? `매수 제외 ${row.excluded_buy_qty}주` : '';
       return {...row, label: row.name, current_weight: Number(row.current_pct) / 100,
         target_weight: Number(row.weight) / 100, post_weight: Number(row.after_pct) / 100,
         limit_price: account.read_only || result.simulation ? null : row.price, trade_amount: row.amount, note};
@@ -174,14 +146,12 @@
     el('kr-trade-count').textContent = `${sellCount + buyCount}종목`;
     el('kr-estimated-fees').textContent = money(result.fees);
     renderOrderRows(rows, el('irp-trades'), money);
-    if (result.buy_budget_current_only) {
-      el('irp-message').textContent = result.rows.some(row => row.buy_now_qty === null)
-        ? '일부 종목의 매수 가능 수량을 확인하지 못했습니다. 다시 비교해 주세요.'
-        : result.buy_budget_live ? '현재 매수 가능 수량을 확인했습니다. 실제 매매는 한투 앱에서 진행하세요.'
-          : '목표 비중 기준으로 추가 매수할 종목이 없습니다.';
-    } else {
-      el('irp-message').textContent = result.adjusted ? '매수 한도에 맞춰 일부 수량을 줄였습니다.' : (['domestic','isa','pension'].includes(account.kind)?'비교가 완료됐습니다. 주문 계획 아래에서 리밸런싱을 실행할 수 있습니다.':'비교가 완료됐습니다. 실제 매매는 한투 앱에서 진행하세요.');
-    }
+    const manual = !['domestic','isa','pension'].includes(account.kind);
+    const sequence = manual && sellCount && buyCount
+      ? ' 한투 앱에서 매도를 먼저 하고, 매도대금이 주문가능금액에 들어오면 매수하세요.' : '';
+    el('irp-message').textContent = (result.adjusted ? '현금(매도대금 포함)이나 매수 한도에 맞춰 일부 매수 수량을 줄였습니다.'
+      : manual ? '비교가 완료됐습니다. 실제 매매는 한투 앱에서 진행하세요.'
+        : '비교가 완료됐습니다. 주문 계획 아래에서 리밸런싱을 실행할 수 있습니다.') + sequence;
   }
   async function compare(save) {
 
