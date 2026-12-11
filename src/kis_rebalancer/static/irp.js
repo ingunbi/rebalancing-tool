@@ -98,7 +98,12 @@
     el('irp-weight-total').textContent = `${Number.isFinite(value)?value.toFixed(2):'—'}%`;
     el('irp-cash-weight').textContent = Number.isFinite(value) && value <= 100 + 1e-9 ? `${Math.max(0, 100 - value).toFixed(2)}%` : '합계 확인 필요';
   }
-  function controls() { el('irp-cash-field').hidden = el('irp-cash-mode').value === 'deposit'; }
+  function controls() {
+    el('irp-cash-field').hidden = el('irp-cash-mode').value === 'deposit';
+    el('irp-buy-limit-help').textContent = el('irp-no-sell').checked
+      ? '매수만 선택한 상태에서 총매수 한도에 0을 입력하면 주문할 수량이 없습니다.'
+      : '총매수 한도에 0을 입력하면 매도대금만 사용합니다.';
+  }
   function payload() { return {targets:rows(),cash_mode:el('irp-cash-mode').value,cash:ungroupAmount(el('irp-cash').value.trim()),fee_pct:el('irp-fee').value,
     buy_limit:ungroupAmount(el('irp-buy-limit').value.trim()) || null}; }
   function restore(useDefaults = false) {
@@ -138,8 +143,12 @@
     root.setAttribute('aria-label', `${names[data.kind]} 리밸런싱 비교`);
     el('irp-defaults').hidden = false;
 
-    if (draftKey !== key) { draftKey = key; el('irp-advanced').open=false; restore(); }
-    else {
+    if (draftKey !== key) {
+      draftKey = key;
+      el('irp-advanced').open = false;
+      el('irp-no-sell').checked = false;
+      restore();
+    } else {
       const known = new Set(rows().map(t=>t.symbol));
       data.holdings.forEach(p=>{if(!known.has(p.symbol))addRow({symbol:p.symbol,name:p.name,weight:0});});
       invalidate();
@@ -148,9 +157,9 @@
     if (data.holdings.length || Number(settlementCash(data))>0 || el('irp-cash-mode').value==='simulation') compare(false);
     else el('irp-message').textContent += ' 계좌가 비어 있으면 입금 예정 금액으로 가상 비교하세요.';
   };
-  function render(result) {
+  function render(result, draft) {
     el('irp-results').hidden = false;
-    window.krOrderUI?.ready(account,payload(),result);
+    window.krOrderUI?.ready(account,draft,result);
     const sellCount = result.rows.filter(row => row.trade_qty < 0).length;
     const buyCount = result.rows.filter(row => row.trade_qty > 0).length;
     el('kr-stat-total').textContent = money(result.total);
@@ -171,7 +180,13 @@
         : `예상 매수 예산 ${money(result.buy_budget)} · ${basis}${sellCount ? '과 예상 매도대금 반영' : ' 기준'}`;
       if (result.buy_limit != null) el('kr-stat-buy-sub').textContent += ` · 설정 한도 ${money(result.buy_limit)}`;
     }
-    el('irp-result-basis').textContent = `${result.simulation ? '입금 예정 금액을 가정한 비교' : '조회 잔고 기준 비교'} · ${new Date(result.as_of).toLocaleString('ko-KR')} · 최종 주문 조건은 확인창에서 확인하세요.`;
+    const comparisonBasis = [
+      result.simulation ? '입금 예정 금액을 가정한 비교' : '조회 잔고 기준 비교',
+      result.no_sell && '매도 없이 매수만',
+      new Date(result.as_of).toLocaleString('ko-KR'),
+      !account.read_only && !result.simulation && '최종 주문 조건은 확인창에서 확인하세요.',
+    ];
+    el('irp-result-basis').textContent = comparisonBasis.filter(Boolean).join(' · ');
     const rows = result.rows.map(row => {
       const note = row.excluded_buy_qty ? `매수 제외 ${row.excluded_buy_qty}주` : '';
       return {...row, label: row.name, current_weight: Number(row.current_pct) / 100,
@@ -193,7 +208,8 @@
     const manual = !['domestic','isa','pension'].includes(account.kind);
     const sequence = manual && sellCount && buyCount
       ? ' 한투 앱에서 매도를 먼저 하고, 매도대금이 주문가능금액에 들어오면 매수하세요.' : '';
-    el('irp-message').textContent = (result.adjusted ? '현금(매도대금 포함)이나 매수 한도에 맞춰 일부 매수 수량을 줄였습니다.'
+    const amount = result.no_sell ? '사용할 현금' : '현금(매도대금 포함)';
+    el('irp-message').textContent = (result.adjusted ? `${amount}이나 매수 한도에 맞춰 일부 매수 수량을 줄였습니다.`
       : manual ? '비교가 완료됐습니다. 실제 매매는 한투 앱에서 진행하세요.'
         : '비교가 완료됐습니다. 주문 계획 아래에서 리밸런싱을 실행할 수 있습니다.') + sequence;
   }
@@ -201,6 +217,7 @@
 
     invalidate();
     const data = payload();
+    const draft = {...data, no_sell:el('irp-no-sell').checked};
     const wholeWon = value => isAmount(value) && Number.isInteger(Number(value)) && Number(value) <= 1e12;
     if ((data.cash_mode !== 'deposit' && !wholeWon(data.cash))
         || (data.buy_limit !== null && !wholeWon(data.buy_limit))) {
@@ -216,11 +233,14 @@
     el('irp-message').textContent=`${names[account.kind]} 잔고와 현재가를 조회해 비교하는 중…`;
     try {
       if(save){await window.sharedSettings.save(savedKey,data);saved=true;}
-      const response=await fetch(`/api/${kind}/compare`,{method:'POST',headers:{'Content-Type':'application/json','X-Rebalancer-Token':document.querySelector('meta[name="rebalancer-token"]').content},body:JSON.stringify(data)});
+      const response=await fetch(`/api/${kind}/compare`,{method:'POST',headers:{'Content-Type':'application/json','X-Rebalancer-Token':document.querySelector('meta[name="rebalancer-token"]').content},body:JSON.stringify(draft)});
       const result=await response.json();
       if(!response.ok)throw new Error(result.error || '비교하지 못했습니다.');
       if(requested!==revision)return;
-      render(result);
+      if (draft.no_sell && (result.no_sell !== true || result.rows.some(row => row.trade_qty < 0))) {
+        throw new Error('매수 전용 비교 결과가 올바르지 않습니다.');
+      }
+      render(result,draft);
       if(saved)el('irp-message').textContent+=' 설정을 서버에 저장했습니다.';
     } catch(e) { if(requested===revision) el('irp-message').textContent=(saved?'설정은 서버에 저장했습니다. 비교 실패: ':'')+e.message; }
     finally {if(request===requestId){loading=false;el('irp-fields').disabled=false;}}
@@ -239,12 +259,18 @@
       setTargetStatus(targetEntry, '');
       return;
     }
+    if (target === el('irp-no-sell')) return;
     if (target === el('irp-cash') || target === el('irp-buy-limit')) formatAmountInput(target);
     invalidate();total();controls();
   });
   el('irp-form').addEventListener('change', ({target}) => {
     if (isTargetEntryInput(target)) return;
-    invalidate();controls();
+    controls();
+    if (target === el('irp-no-sell')) {
+      compare(false);
+      return;
+    }
+    invalidate();
   });
   el(targetEntry.add).addEventListener('click', ()=>{
     if (el(targetEntry.add).disabled || loading || el('irp-fields').disabled) return;

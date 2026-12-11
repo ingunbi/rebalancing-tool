@@ -562,20 +562,22 @@ class WebApp:
             case "POST", [kind, "compare"] if kind in ("domestic", "pension", "irp", "isa"):
                 targets, mode, cash, fee = irp_plan.validate(data)
                 buy_limit = irp_plan.buy_limit_from(data)
+                no_sell = irp_plan.no_sell_from(data)
                 snapshot = self.account_snapshot(kind)
                 if not snapshot.get("configured"):
                     raise ConfigError(f"{kind.upper()} 계좌를 먼저 연결하세요.")
                 quotes = self.account_provider.account_quotes(kind, [t["symbol"] for t in targets])
                 if kind in kr_orders.KINDS:
-                    return self.kr_orders.compare(kind, snapshot, targets, mode, cash, fee, quotes, buy_limit=buy_limit)
-                # IRP도 다른 계좌처럼 매도대금을 매수 예산에 넣어 한 번에 목표 비중을 맞춥니다.
-                result = irp_plan.compare(snapshot, targets, mode, cash, fee, quotes, preview=True, buy_limit=buy_limit)
+                    return self.kr_orders.compare(kind, snapshot, targets, mode, cash, fee, quotes,
+                                                  buy_limit=buy_limit, no_sell=no_sell)
+                result = irp_plan.compare(snapshot, targets, mode, cash, fee, quotes, preview=True,
+                                          buy_limit=buy_limit, no_sell=no_sell)
                 if snapshot.get("env") == "real" and mode != "simulation":
                     prices = {row["symbol"]: Decimal(row["price"]) for row in result["rows"] if row["target_qty"] > row["qty"]}
                     buying_power = self.account_provider.irp_buying_power(prices, fee) if prices else {}
                     if buying_power:
                         return irp_plan.compare(snapshot, targets, mode, cash, fee, quotes, preview=True,
-                                                buy_limit=buy_limit, buying_power=buying_power)
+                                                buy_limit=buy_limit, buying_power=buying_power, no_sell=no_sell)
                 return result
             case "GET", ["accounts", kind]:
                 return self.account_snapshot(kind)

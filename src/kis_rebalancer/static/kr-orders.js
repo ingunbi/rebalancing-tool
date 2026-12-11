@@ -100,6 +100,9 @@
     try {
       const result = await api('POST', `/api/${requested.kind}/orders/prepare`, {...draft, price_mode: el('kr-order-price-mode').value});
       if (account !== requested || revision !== version) return;
+      if (draft.no_sell && (result.no_sell !== true || result.rows.some(row => row.side !== 'buy'))) {
+        throw new Error('매수 전용 주문안이 올바르지 않습니다. 다시 비교해 주세요.');
+      }
       plan = result;
       showConfirmation(requested.kind);
       el('kr-order-message').textContent = '최종 주문안을 확인해 주세요. 주문안은 3분간 유효합니다.';
@@ -122,7 +125,7 @@
     el('kr-confirm-market').hidden = plan.env === 'demo';
     el('kr-confirm-market').textContent = '주문 가능 시간은 KRX 거래일 09:00~15:20(한국시간)입니다.';
     const best = plan.price_mode === 'best';
-    el('kr-order-review').textContent = grouped.filter(Boolean).join(' · ') +
+    el('kr-order-review').textContent = [plan.no_sell && '매도 없이 매수만', ...grouped].filter(Boolean).join(' · ') +
       (best ? ' (상대 1호가 지정가 기준, 수수료 제외)' : ' (현재가 지정가 기준, 수수료 제외)');
     const sells = plan.rows.some(row => row.side === 'sell');
     const basis = plan.env === 'demo' ? '모의 주문가능금액' : plan.buy_budget_live ? '한투 주문가능금액' : '비교에 사용한 현금';

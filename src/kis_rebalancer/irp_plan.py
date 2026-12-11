@@ -51,6 +51,13 @@ def buy_limit_from(data):
     return limit
 
 
+def no_sell_from(data):
+    value = data.get('no_sell', False)
+    if not isinstance(value, bool):
+        raise ConfigError('매도 없이 매수만 설정을 확인하세요.')
+    return value
+
+
 def fit_buys(rows, requested, budget, fee, total):
     """매수 비용이 예산을 넘으면 미국주식과 같은 기준으로 수량을 고릅니다.
 
@@ -81,7 +88,7 @@ def fit_buys(rows, requested, budget, fee, total):
 
 
 def compare(snapshot, targets, mode, cash, fee, quotes, *, preview=False, buying_power=None,
-            buy_limit=None):
+            buy_limit=None, no_sell=False):
     if not snapshot.get('configured'):
         raise ConfigError('계좌를 먼저 연결하세요.')
     positions = {p['symbol']: p for p in snapshot['holdings']}
@@ -89,8 +96,8 @@ def compare(snapshot, targets, mode, cash, fee, quotes, *, preview=False, buying
     if set(positions) - symbols:
         raise ConfigError('모든 보유 종목을 포함하세요. 정리할 종목은 목표 비중을 0%로 입력하세요.')
     zero_limit = buy_limit == 0
-    sale_proceeds_only = zero_limit or (mode == 'amount' and cash == 0)
-    if zero_limit:
+    sale_proceeds_only = not no_sell and (zero_limit or (mode == 'amount' and cash == 0))
+    if sale_proceeds_only and zero_limit:
         buy_limit = None
         cash = Decimal(0)
     settled_cash = settlement_cash(snapshot['totals'])
@@ -118,7 +125,8 @@ def compare(snapshot, targets, mode, cash, fee, quotes, *, preview=False, buying
     for r in rows:
         # 미국주식과 같이 가장 가까운 정수 주로 맞춥니다. 내림하면 매도는 늘고 매수는 줄어 매도대금이 남습니다.
         r['target_qty'] = int((total * r['weight'] / 100 / r['price']).to_integral_value(rounding=ROUND_HALF_UP))
-        r['trade_qty'] = r['target_qty'] - r['qty']
+        trade_qty = r['target_qty'] - r['qty']
+        r['trade_qty'] = max(0, trade_qty) if no_sell else trade_qty
     sells = sum(-r['trade_qty'] * r['price'] for r in rows if r['trade_qty'] < 0)
     budget = cash + sells * (1-fee)
     capacities = buying_power or {}
@@ -154,7 +162,7 @@ def compare(snapshot, targets, mode, cash, fee, quotes, *, preview=False, buying
         r['amount'] = abs(r['trade_qty'])*r['price']
     def serialize(r):
         return {k: str(v) if isinstance(v, Decimal) else v for k,v in r.items()}
-    return {'read_only': True, 'simulation': mode == 'simulation', 'as_of': snapshot['as_of'],
+    return {'read_only': True, 'simulation': mode == 'simulation', 'as_of': snapshot['as_of'], 'no_sell': no_sell,
             'rows': [serialize(r) for r in rows], 'adjusted': adjusted,
             'buy_limit': str(buy_limit) if buy_limit is not None else None,
             'sale_proceeds_only': sale_proceeds_only,

@@ -129,7 +129,33 @@ def test_irp_zero_limit_buys_with_sale_proceeds_like_us_account():
     assert 'after_sale' not in result and 'buy_now_qty' not in buy
 
 
-def test_irp_route_spends_sale_proceeds_when_live_cash_is_zero(tmp_path):
+@pytest.mark.parametrize(('deposit', 'limit', 'cash_available', 'expected_qty', 'expected_budget'), [
+    ('50000', None, '25000', 2, '25000'),
+    ('50000', Decimal('10000'), '50000', 0, '10000'),
+    ('50000', Decimal(0), '50000', 0, '0'),
+    ('0', None, '0', 0, '0'),
+])
+def test_buy_only_keeps_holdings_and_respects_cash_fees_and_limits(
+    deposit, limit, cash_available, expected_qty, expected_budget
+):
+    targets, mode, cash, fee = irp_plan.validate({
+        'targets': [{'symbol': '111111', 'weight': 0}, {'symbol': '222222', 'weight': 100}],
+    })
+    quotes = {r['symbol']: {'price': '10000'} for r in targets}
+    result = irp_plan.compare(snapshot(10, deposit), targets, mode, cash, fee, quotes, preview=True,
+                              buy_limit=limit, no_sell=True, buying_power={'222222': (Decimal(cash_available), 5)})
+
+    kept, buy = result['rows']
+    assert result['no_sell'] and not result['sale_proceeds_only']
+    assert kept['target_qty'] == 0 and kept['trade_qty'] == 0 and kept['after_qty'] == 10
+    assert buy['trade_qty'] == expected_qty and Decimal(result['sells']) == 0
+    assert Decimal(result['buy_budget']) == Decimal(expected_budget)
+    assert Decimal(result['buys']) + Decimal(result['fees']) <= Decimal(result['buy_budget'])
+    assert Decimal(result['cash_after']) >= 0
+
+
+@pytest.mark.parametrize('no_sell', [False, True])
+def test_irp_route_can_exclude_sales_and_never_creates_orders(tmp_path, no_sell):
     class Provider(AccountProvider):
         def snapshot(self, kind):
             assert kind == 'irp'
@@ -142,12 +168,22 @@ def test_irp_route_spends_sale_proceeds_when_live_cash_is_zero(tmp_path):
     app = web.WebApp(targets_path=tmp_path/'absent.yaml', broker_factory=forbidden,
                      account_provider=Provider(), token='test', allowed_hosts={'localhost'})
     data = {'targets': [{'symbol':'111111','weight':0}, {'symbol':'222222','weight':100}], 'buy_limit': 0}
-    r = app.handle('POST', '/api/irp/compare', {'Host':'localhost','X-Rebalancer-Token':'test'},
-                   json.dumps(data).encode())
+    if no_sell:
+        data['no_sell'] = True
+    headers = {'Host':'localhost','X-Rebalancer-Token':'test'}
+    r = app.handle('POST', '/api/irp/compare', headers, json.dumps(data).encode())
     assert r.status == 200, r.body
-    sell, buy = json.loads(r.body)['rows']
-    assert sell['trade_qty'] == -10 and buy['trade_qty'] == 9
+    result = json.loads(r.body)
+    assert result['no_sell'] is no_sell and result['read_only']
+    assert [row['trade_qty'] for row in result['rows']] == ([0, 0] if no_sell else [-10, 9])
+    assert app.handle('POST', '/api/irp/orders/prepare', headers, json.dumps(data).encode()).status == 404
     assert app.latest is None and app.executions == {}
+
+
+@pytest.mark.parametrize('bad_value', [None, 'false', 1])
+def test_no_sell_requires_json_boolean(bad_value):
+    with pytest.raises(ConfigError, match='매도 없이 매수만'):
+        irp_plan.no_sell_from({'no_sell': bad_value})
 
 
 def test_compare_route_never_creates_executable_plan(tmp_path):

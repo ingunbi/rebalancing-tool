@@ -227,6 +227,26 @@ test('domestic confirmation and completed order show the quantities excluded fro
   assert.match(element('kr-order-review-excluded').textContent, /매수 제외 Example ETF 4주/);
 });
 
+test('domestic buy-only order confirmation rejects a sell in the prepared plan', async () => {
+  const account = {kind:'domestic', env:'demo', account:'masked', configured:true};
+  const sell = {symbol:'069500', name:'Example ETF', side:'sell', qty:2, limit_price:'10000'};
+  const {krOrderUI, element, calls} = await app({
+    '/api/domestic/orders': {records:[], deferred:[]},
+    '/api/domestic/orders/open': {orders:[]},
+    '/api/domestic/orders/prepare': {...account, no_sell:true, rows:[sell]},
+  });
+  krOrderUI.connect(account);
+  await new Promise(resolve => setImmediate(resolve));
+  krOrderUI.ready(account, {no_sell:true}, {rows:[{trade_qty:2}], buys:20000, sells:0});
+  await element('kr-order-prepare').onclick();
+
+  const prepared = calls.find(call => call.path.endsWith('/orders/prepare'));
+  assert.equal(JSON.parse(prepared.body).no_sell, true);
+  assert.equal(element('kr-order-dialog').open, false);
+  assert.match(element('kr-order-message').textContent, /매수 전용 주문안이 올바르지 않습니다/);
+  assert.ok(calls.every(call => !call.path.endsWith('/orders/execute')));
+});
+
 test('US execution tracks buy fills until every buy is filled', async () => {
   const {subject, element, calls} = await app({
     '/api/execute/us-run/fills': {status:'ok', fills:{B1:3, B2:0}},

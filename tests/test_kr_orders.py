@@ -141,6 +141,29 @@ def test_previous_plan_invalidated_when_reprepare_fails(rig):
     with pytest.raises(ConfigError):s.prepare('isa',{**DRAFT,'cash_mode':'simulation'})
     with pytest.raises(ConfigError):s.execute('isa',{'plan_id':plan['id'],'symbol':'411060','confirm':'ISA 주문'})
 
+@pytest.mark.parametrize('kind', ['domestic', 'isa', 'pension'])
+def test_preparing_buy_only_replaces_sell_plan_and_uses_cash_only(rig, kind):
+    service, provider, broker, _ = rig
+    provider.balance['holdings'] = [{'symbol': '111111', 'qty': '10'}]
+    draft = {**DRAFT, 'targets': [*DRAFT['targets'], {'symbol': '111111', 'weight': '0'}]}
+
+    baseline = service.prepare(kind, draft)
+    assert not baseline['no_sell']
+    assert [row['side'] for row in baseline['rows']] == ['sell', 'buy']
+
+    # Fresh prices and account data are used again at confirmation.
+    provider.balance['holdings'][0]['qty'] = '12'
+    plan = service.prepare(kind, {**draft, 'no_sell': True})
+    assert plan['no_sell'] and not plan['sale_proceeds_only']
+    assert Decimal(plan['buy_budget']) == Decimal('100000')
+    assert [(row['symbol'], row['side'], row['qty']) for row in plan['rows']] == [('411060', 'buy', 9)]
+    assert plan['id'] != baseline['id'] and service.plans[kind]['id'] == plan['id']
+
+    with pytest.raises(ConfigError, match='주문할 수량이 없습니다'):
+        service.prepare(kind, {**draft, 'no_sell': True, 'buy_limit': 0})
+    assert kind not in service.plans and 'submit' not in broker.calls
+
+
 class Client:
     creds=Credentials('real','key','secret','12345678','01')
     def __init__(self,outputs):self.outputs=iter(outputs);self.calls=[]

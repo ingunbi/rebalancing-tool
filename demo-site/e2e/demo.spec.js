@@ -158,3 +158,72 @@ test('all five accounts share the advanced editor layout and target actions', as
 
   expect(unexpectedRequests).toEqual([]);
 });
+
+test('KR demo buy-only uses cash without selling and keeps IRP comparison-only', async ({ page, baseURL }) => {
+  const unexpectedRequests = await openDemo(page, baseURL, 'domestic');
+  const editor = page.locator('#irp-form');
+  const advanced = editor.locator('#irp-advanced');
+  const noSell = advanced.locator('#irp-no-sell');
+  const results = page.locator('#irp-results');
+  const rows = results.locator('#irp-trades');
+  const cash = editor.getByLabel('계산에 포함할 총현금 (원)', { exact: true });
+  const compare = editor.getByRole('button', { name: '이 설정으로 다시 비교', exact: true });
+  const save = editor.getByRole('button', { name: '저장하고 다시 비교', exact: true });
+  const firstWeight = editor.locator('#irp-targets input[data-field="weight"]').first();
+  const prepare = page.locator('#kr-order-prepare');
+  const wonAmount = async selector => Number((await page.locator(selector).innerText()).replace(/[,원]/g, ''));
+
+  for (const account of ['domestic', 'isa', 'pension', 'irp']) {
+    await test.step(account, async () => {
+      const nav = page.locator(`.nav-link[data-view="${account}"]`);
+      if (account !== 'domestic') await nav.click();
+      await expect(nav).toHaveAttribute('aria-current', 'page');
+      await expect(advanced).not.toHaveAttribute('open', '');
+      await advanced.locator('summary').click();
+      await expect(noSell).not.toBeChecked();
+      await editor.getByRole('combobox', { name: '현금 사용 방식' }).selectOption('amount');
+      await cash.fill('100000');
+      if (account === 'irp') {
+        await firstWeight.fill('44');
+        await save.click();
+        await expect(editor.locator('#irp-message')).toContainText('설정을 서버에 저장했습니다.');
+      } else {
+        await compare.click();
+      }
+      await expect(results).toBeVisible();
+      await expect(rows.locator('.tag.sell').first()).toBeVisible();
+
+      await advanced.getByText('매도 없이 매수만', { exact: true }).click();
+      await expect(noSell).toBeChecked();
+      await expect(results.locator('#irp-result-basis')).toContainText('매도 없이 매수만');
+      await expect(rows.locator('.tag.sell')).toHaveCount(0);
+      await expect(rows.locator('.tag.buy').first()).toBeVisible();
+      await expect(cash).toHaveValue('100,000');
+      const cost = await wonAmount('#kr-stat-buy') + await wonAmount('#kr-estimated-fees');
+      expect(cost).toBeGreaterThan(0);
+      expect(cost).toBeLessThanOrEqual(100000);
+
+      if (account === 'irp') {
+        await expect(prepare).toBeHidden();
+      } else {
+        await prepare.click();
+        const order = page.getByRole('dialog', { name: '주문 확인' });
+        await expect(order).toBeVisible();
+        await expect(order.locator('#kr-order-review')).toContainText('매도 없이 매수만');
+        await expect(order.locator('#kr-order-review-list .tag.buy').first()).toBeVisible();
+        await expect(order.locator('#kr-order-review-list .tag.sell')).toHaveCount(0);
+        await order.getByRole('button', { name: '취소', exact: true }).click();
+        await expect(order).toBeHidden();
+      }
+    });
+  }
+
+  await page.reload();
+  await expect(results).toBeVisible({ timeout: 45_000 });
+  await advanced.locator('summary').click();
+  await expect(noSell).not.toBeChecked();
+  await expect(firstWeight).toHaveValue('44');
+  await expect(cash).toHaveValue('100,000');
+  await expect(rows.locator('.tag.sell').first()).toBeVisible();
+  expect(unexpectedRequests).toEqual([]);
+});

@@ -324,8 +324,9 @@ class OrderService:
         if any(r['identity']==identity(client) and r['state'] in ('submitting','unknown') for r in self.load()):
             raise ConfigError('접수 여부가 불확실한 주문이 있습니다. 주문 기록에서 한투 앱 확인을 마쳐야 새 주문이 가능합니다.')
 
-    def compare(self, kind, snapshot, targets, mode, cash, fee, quotes, *, broker=None, buy_limit=None):
-        result = irp_plan.compare(snapshot, targets, mode, cash, fee, quotes, preview=True, buy_limit=buy_limit)
+    def compare(self, kind, snapshot, targets, mode, cash, fee, quotes, *, broker=None, buy_limit=None, no_sell=False):
+        result = irp_plan.compare(snapshot, targets, mode, cash, fee, quotes, preview=True,
+                                  buy_limit=buy_limit, no_sell=no_sell)
         buys = [row for row in result['rows'] if row['target_qty'] > row['qty']]
         if mode == 'simulation' or not buys or (broker is None and snapshot.get('env') not in ('real', 'mock', 'demo')):
             return result
@@ -336,7 +337,7 @@ class OrderService:
         except (ConfigError, KISError, requests.RequestException):
             return result
         return irp_plan.compare(snapshot, targets, mode, cash, fee, quotes, preview=True,
-                                buying_power=power, buy_limit=buy_limit)
+                                buying_power=power, buy_limit=buy_limit, no_sell=no_sell)
 
     def prepare(self,kind,data):
         self.plans.pop(kind,None)
@@ -345,12 +346,14 @@ class OrderService:
             raise ConfigError('주문 가격 방식을 확인하세요.')
         targets,mode,cash,fee=irp_plan.validate(data)
         buy_limit=irp_plan.buy_limit_from(data)
+        no_sell=irp_plan.no_sell_from(data)
         if mode=='simulation':raise ConfigError('가상 현금 비교에서는 주문할 수 없습니다.')
         client=self.client(kind);self.blocked(client)
         broker=self.broker_for(client);broker.pending()
         snapshot=self.provider.snapshot(kind)
         quotes=self.provider.account_quotes(kind,[t['symbol'] for t in targets])
-        result=self.compare(kind,snapshot,targets,mode,cash,fee,quotes,broker=broker,buy_limit=buy_limit)
+        result=self.compare(kind,snapshot,targets,mode,cash,fee,quotes,broker=broker,
+                            buy_limit=buy_limit,no_sell=no_sell)
         settled_cash = settlement_cash(snapshot['totals'])
         rows=[]
         for row in result['rows']:
@@ -371,7 +374,7 @@ class OrderService:
               'cash': result['cash'], 'reserve': str(Decimal(settled_cash) - Decimal(result['cash'])),
               'buy_budget': result['buy_budget'], 'buy_budget_live': result['buy_budget_live'],
               'buy_limit': result['buy_limit'], 'price_mode': price_mode,
-              'sale_proceeds_only': result['sale_proceeds_only'],
+              'sale_proceeds_only': result['sale_proceeds_only'], 'no_sell': result['no_sell'],
               'excluded_buys': [{'symbol': row['symbol'], 'name': row['name'], 'qty': row['excluded_buy_qty']}
                                 for row in result['rows'] if row.get('excluded_buy_qty')]}
         if identity(self.client(kind))!=identity(client):raise ConfigError('계좌 설정이 변경됐습니다. 다시 준비하세요.')
