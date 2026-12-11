@@ -19,6 +19,12 @@ code { font: .88em ui-monospace, "SF Mono", Menlo, monospace; padding: 2px 5px; 
 .nav-link small { display: block; color: #6f8477; font-size: 10px; font-weight: 400; margin-top: 3px; }
 .nav-link:has(.nav-account-custom:not([hidden])) > span:first-of-type { min-width: 0; max-width: 100%; }
 .nav-account-custom { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.additional-account-nav { margin: 14px 0 16px; padding-top: 12px; border-top: 1px solid var(--border); }
+.additional-account-label { margin: 0 12px 6px; color: var(--muted); font-size: 11px; font-weight: 650; }
+.additional-account-links { display: grid; gap: 4px; }
+.additional-account-nav .nav-link { display: grid; gap: 1px; min-width: 0; align-content: center; justify-content: stretch; padding: 8px 12px; }
+.additional-account-nav .nav-link small { margin: 0; }
+.additional-account-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar-note { margin-top: auto; padding: 20px 10px 0; border-top: 1px solid var(--border); }
 .sidebar-currency { display: flex; justify-content: space-between; color: #8b978f; font-size: 10px; }
 .sidebar-currency b { color: #657a6b; font-size: 10px; font-weight: 600; letter-spacing: 1px; }
@@ -448,6 +454,10 @@ dialog::backdrop { background: rgba(16, 34, 27, .4); backdrop-filter: blur(3px);
   .nav-link { min-width: 0; justify-content: center; gap: 7px; padding: 10px 8px; border-radius: 7px 7px 0 0; font-size: 11px; white-space: nowrap; }
   .nav-link small, .nav-wide-label { display: none; }
   .nav-link svg { height: 15px; width: 15px; }
+  .additional-account-nav { margin: 8px 0; padding-top: 6px; }
+  .additional-account-label { margin-left: 0; }
+  .additional-account-links { grid-template-columns: repeat(auto-fit, minmax(min(100%, 136px), 1fr)); }
+  .additional-account-nav .nav-link { border-radius: 7px; }
   .topbar-inner { min-height: 48px; gap: 8px; }
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   .stat { padding: 20px; }

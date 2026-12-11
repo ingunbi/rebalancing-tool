@@ -433,14 +433,19 @@ test('first-connection demo opens all five forms with isolated sample accounts',
   expect(unexpectedRequests).toEqual([]);
 });
 
-test('first-connection demo keeps two accounts of the same type and their targets separate', async ({ page, baseURL }) => {
+test('first-connection demo gives accounts of the same type separate sidebar links and targets', async ({ page, baseURL }) => {
   const unexpectedRequests = await openDemo(page, baseURL, 'us');
   const ordinaryWeight = '47';
   const editor = page.locator('#preferences-form');
   const weight = editor.getByLabel('SPYM 목표 비중 (%)', { exact: true });
+  const extraTargetWeight = editor.getByLabel('QQQ 목표 비중 (%)', { exact: true });
   const saveTargets = editor.getByRole('button', { name: '저장하고 다시 비교', exact: true });
   const editorMessage = editor.locator('#editor-message');
   const navHome = page.locator('.nav-link[data-view="home"]');
+  const navFirst = page.locator('a.nav-link[data-view="us"]');
+  const additionalNav = page.getByRole('navigation', { name: '추가 계좌', exact: true });
+  const additionalLink = name => additionalNav.getByRole('link', { name: new RegExp(name) });
+  const activeLink = page.locator('.sidebar a[aria-current="page"]');
   const addAccount = page.locator('#home-view').getByRole('button', { name: /계좌 추가$/ });
   const addDialog = page.getByRole('dialog', { name: '계좌 추가', exact: true });
   const form = page.locator('#us-connect');
@@ -451,10 +456,13 @@ test('first-connection demo keeps two accounts of the same type and their target
   const initialSecondName = '단기 해외 주식';
   const secondName = '비상금 해외 주식';
 
-  const saveWeight = async next => {
-    await weight.fill(next);
+  const save = async () => {
     await saveTargets.click();
     await expect(editorMessage).toHaveText('설정을 저장하고 다시 비교했습니다.');
+  };
+  const saveWeight = async next => {
+    await weight.fill(next);
+    await save();
   };
   const openNewAccount = async name => {
     await addAccount.click();
@@ -490,9 +498,26 @@ test('first-connection demo keeps two accounts of the same type and their target
   await expect(accountNumber).toHaveJSProperty('readOnly', true);
   const secondAccountId = new URL(page.url()).searchParams.get('account');
   expect(secondAccountId).toBeTruthy();
+  const firstUrl = new URL('/demo.html?setup=1#us', baseURL).href;
+  const secondUrl = new URL(firstUrl);
+  secondUrl.searchParams.set('account', secondAccountId);
   await connect(initialSecondName);
+  await expect(additionalNav).toBeVisible();
+  await expect(navFirst).toContainText(firstName);
+  await expect.poll(() => navFirst.evaluate(link => link.href)).toBe(firstUrl);
+  await expect(additionalLink(initialSecondName)).toHaveAttribute('aria-current', 'page');
+  await expect(activeLink).toHaveCount(1);
   await expect(weight).toHaveValue(/^50(?:\.0+)?$/);
-  await saveWeight('42');
+  await editor.locator('#us-advanced > summary').click();
+  await editor.locator('#us-target-add').click();
+  const ticker = editor.locator('#us-target-symbol');
+  await ticker.fill('QQQ');
+  await ticker.press('Enter');
+  await extraTargetWeight.fill('8');
+  await weight.fill('42');
+  await editor.getByRole('button', { name: '이 설정으로 다시 비교', exact: true }).click();
+  await expect(saveTargets).toBeEnabled();
+  await save();
 
   await page.getByRole('button', { name: '계좌 이름 수정', exact: true }).click();
   const rename = page.getByRole('dialog', { name: '계좌 이름 수정', exact: true });
@@ -502,24 +527,49 @@ test('first-connection demo keeps two accounts of the same type and their target
   await rename.getByRole('button', { name: '이름 저장', exact: true }).click();
   await expect(rename).toBeHidden();
   await expect(page.locator('#portfolio-name')).toContainText(secondName);
+  await expect(navFirst).toContainText(firstName);
+  await expect(additionalLink(initialSecondName)).toHaveCount(0);
+  const navSecond = additionalLink(secondName);
+  await expect(navSecond).toHaveAttribute('aria-current', 'page');
 
   await navHome.click();
+  await expect(navHome).toHaveAttribute('aria-current', 'page');
+  await expect(activeLink).toHaveCount(1);
   await expect(accountCards).toHaveCount(2);
   await expect(cardNamed(firstName)).toBeVisible();
   await expect(cardNamed(secondName)).toHaveAttribute('data-account-id', secondAccountId);
-  await cardNamed(firstName).getByRole('link').click();
-  await expect(page).toHaveURL(/[?]setup=1#us$/);
+  await expect(navFirst).toContainText(firstName);
+  await expect.poll(() => navFirst.evaluate(link => link.href)).toBe(firstUrl);
+  await expect.poll(() => navSecond.evaluate(link => link.href)).toBe(secondUrl.href);
+
+  await navSecond.click();
+  await expect(page).toHaveURL(secondUrl.href);
+  await expect(navSecond).toHaveAttribute('aria-current', 'page');
+  await expect(activeLink).toHaveCount(1);
+  await expect(page.locator('#portfolio-name')).toContainText(secondName);
+  await expect(weight).toHaveValue('42');
+  await expect(extraTargetWeight).toHaveValue('8');
+
+  await navFirst.click();
+  await expect(page).toHaveURL(firstUrl);
+  await expect(navFirst).toHaveAttribute('aria-current', 'page');
+  await expect(activeLink).toHaveCount(1);
+  await expect(navSecond).toBeVisible();
   await expect(page.locator('#portfolio-name')).toContainText(firstName);
   await expect(weight).toHaveValue('45');
+  await expect(extraTargetWeight).toHaveCount(0);
 
-  await navHome.click();
-  await cardNamed(secondName).getByRole('link').click();
-  await expect(page.locator('#portfolio-name')).toContainText(secondName);
-  expect(new URL(page.url()).searchParams.get('account')).toBe(secondAccountId);
+  await navSecond.click();
+  await expect(page).toHaveURL(secondUrl.href);
+  await expect(navSecond).toHaveAttribute('aria-current', 'page');
+  await expect(activeLink).toHaveCount(1);
   await expect(weight).toHaveValue('42');
+  await expect(extraTargetWeight).toHaveValue('8');
 
   await page.goto('/demo.html#us');
   await expect(weight).toHaveValue(ordinaryWeight, { timeout: 45_000 });
+  await expect(extraTargetWeight).toHaveCount(0);
+  await expect(additionalNav).toBeHidden();
   await navHome.click();
   await expect(accountCards).toHaveCount(1);
   await expect(cardNamed(firstName)).toHaveCount(0);
