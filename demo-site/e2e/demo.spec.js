@@ -400,7 +400,7 @@ test('first-connection demo opens all five forms with isolated sample accounts',
   expect(unexpectedRequests).toEqual([]);
 });
 
-test('demo replaces sample API keys on all five linked accounts without changing saved targets', async ({ page, baseURL }) => {
+test('demo rejects invalid keys and reconnects without changing saved targets on all five accounts', async ({ page, baseURL }) => {
   const unexpectedRequests = await openDemo(page, baseURL, 'us');
   const usEditor = page.locator('#preferences-form');
   const krEditor = page.locator('#irp-form');
@@ -424,6 +424,13 @@ test('demo replaces sample API keys on all five linked accounts without changing
 
   await page.goto('/demo.html?reconnect=1#us');
   const dialog = page.getByRole('dialog', { name: 'API 키 다시 연결' });
+  const sample = dialog.getByRole('combobox', { name: '가상 키 예시', exact: true });
+  const account = dialog.locator('#reconnect-account');
+  const key = dialog.locator('#reconnect-key');
+  const secret = dialog.locator('#reconnect-secret');
+  const error = dialog.getByRole('alert');
+  const notice = page.locator('#reconnect-notice');
+  const submit = dialog.getByRole('button', { name: '새 키 확인하고 연결', exact: true });
   for (const view of ['us', 'domestic', 'isa', 'pension', 'irp']) {
     await test.step(view, async () => {
       const us = view === 'us';
@@ -435,32 +442,69 @@ test('demo replaces sample API keys on all five linked accounts without changing
       const symbols = editor.locator(us ? '#weight-inputs .weight-symbol' : '#irp-targets .weight-symbol');
       const weight = weights.first();
       await expect(weight).toBeEnabled();
+      if (us) {
+        await editor.locator('#us-advanced > summary').click();
+        await editor.locator('#us-target-add').click();
+        const ticker = editor.locator('#us-target-symbol');
+        await ticker.fill('QQQ');
+        await ticker.press('Enter');
+        await editor.getByLabel('QQQ 목표 비중 (%)', { exact: true }).fill('1');
+      }
       const previous = Number(await weight.inputValue());
       expect(previous).toBeGreaterThan(1);
       const chosen = String(previous - 1);
       await weight.fill(chosen);
+      if (us) await editor.getByRole('button', { name: '이 설정으로 다시 비교', exact: true }).click();
       await save(editor);
       await expect(editor.locator(us ? '#editor-message' : '#irp-message')).toContainText(
         us ? '저장하고 다시 비교했습니다.' : '설정을 서버에 저장했습니다.',
       );
-      const before = { weights: await weights.evaluateAll(fields => fields.map(field => field.value)),
-        symbols: await symbols.allTextContents() };
+      const targets = async () => ({
+        weights: await weights.evaluateAll(fields => fields.map(field => Number(field.value))),
+        symbols: await symbols.allTextContents(),
+      });
+      const savedTargets = await targets();
 
-      await page.locator(us ? '#us-reconnect-open' : '#account-reconnect-open').click();
-      await expect(dialog.locator('#reconnect-account')).toContainText('데모 계좌');
-      await expect(dialog.locator('#reconnect-key')).toHaveValue('DEMO_RECONNECTED_APP_KEY');
-      await expect(dialog.locator('#reconnect-secret')).toHaveValue('DEMO_RECONNECTED_APP_SECRET');
-      await expect(dialog.locator('#reconnect-key')).toHaveJSProperty('readOnly', true);
-      await expect(dialog.locator('#reconnect-secret')).toHaveJSProperty('readOnly', true);
-      await dialog.getByRole('button', { name: '새 키 확인하고 연결', exact: true }).click();
+      const open = page.locator(us ? '#us-reconnect-open' : '#account-reconnect-open');
+      await open.click();
+      await expect(account).toContainText('데모 계좌');
+      const linkedAccount = await account.innerText();
+      await expect(sample).toHaveValue('success');
+      await sample.selectOption({ label: '잘못된 가상 키' });
+      await expect(key).toHaveValue('DEMO_RECONNECT_INVALID_APP_KEY');
+      await expect(secret).toHaveValue('DEMO_RECONNECT_INVALID_APP_SECRET');
+      await expect(key).toHaveJSProperty('readOnly', true);
+      await expect(secret).toHaveJSProperty('readOnly', true);
+      await submit.click();
+      await expect(dialog).toBeVisible();
+      await expect(error).toHaveText('가상 인증에 실패했습니다. 기존 연결과 저장한 종목·비중은 유지됩니다.');
+      await expect(error).toBeVisible();
+      await expect(sample).toHaveValue('failure');
+      await expect(account).toHaveText(linkedAccount);
+      await expect(notice).toBeHidden();
+
+      await dialog.getByRole('button', { name: '취소', exact: true }).click();
       await expect(dialog).toBeHidden();
-      await expect(page.locator('#reconnect-notice')).toContainText('API 키를 다시 연결했습니다.');
+      await expect(page.locator(us ? '#plan-view' : '#account-data')).toBeVisible();
+      expect(await targets()).toEqual(savedTargets);
+      await weight.fill(String(previous));
+      await editor.getByRole('button', { name: '저장한 설정 불러오기', exact: true }).click();
+      await expect.poll(targets).toEqual(savedTargets);
+
+      await open.click();
+      await expect(account).toHaveText(linkedAccount);
+      await expect(error).toBeHidden();
+      await sample.selectOption({ label: '성공하는 가상 키' });
+      await expect(key).toHaveValue('DEMO_RECONNECTED_APP_KEY');
+      await expect(secret).toHaveValue('DEMO_RECONNECTED_APP_SECRET');
+      await submit.click();
+      await expect(dialog).toBeHidden();
+      await expect(notice).toContainText('API 키를 다시 연결했습니다.');
       await expect(page.locator('#reconnect-key')).toHaveValue('');
       await expect(page.locator('#reconnect-secret')).toHaveValue('');
       await expect(weight).toHaveValue(chosen);
       await expect(weight).toBeEnabled();
-      expect(await weights.evaluateAll(fields => fields.map(field => field.value))).toEqual(before.weights);
-      expect(await symbols.allTextContents()).toEqual(before.symbols);
+      expect(await targets()).toEqual(savedTargets);
     });
   }
 

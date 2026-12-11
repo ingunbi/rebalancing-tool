@@ -129,8 +129,10 @@ def build(output: Path, *, site: bool = False) -> None:
         shutil.copyfile(static / name, output / name)
         html = html.replace(f'"{asset}"', f'"./{name}"')
     html = html.replace('<title>Balance · 자산 관리</title>', '<title>Balance · 공개 데모</title>')
+    demo_script = (DEMO / "browser-demo.js").read_bytes()
+    demo_script_version = hashlib.sha256(demo_script).hexdigest()[:12]
     html = html.replace("</head>", f'  <meta http-equiv="Content-Security-Policy" content="{CSP}">\n'
-                                  '  <script src="./browser-demo.js"></script>\n</head>')
+                                  f'  <script src="./browser-demo.js?v={demo_script_version}"></script>\n</head>')
     html = html.replace("__TOKEN__", "browser-demo").replace("__AUTH_ENABLED__", "false")
     html = html.replace('      <button id="logout"', RESET_BUTTON + '\n      <button id="logout"')
     main = re.search(r'<main\s+id="main-content"[^>]*>', html)
@@ -147,8 +149,8 @@ def build(output: Path, *, site: bool = False) -> None:
         for media in ("rebalancing-walkthrough.mp4", "rebalancing-walkthrough.vtt"):
             shutil.copyfile(ROOT / "docs" / "media" / media, output / media)
     (output / ".nojekyll").touch()
-    for name in ("browser-demo.js", "demo-worker.js"):
-        shutil.copyfile(DEMO / name, output / name)
+    (output / "browser-demo.js").write_bytes(demo_script)
+    shutil.copyfile(DEMO / "demo-worker.js", output / "demo-worker.js")
     shutil.copyfile(ROOT / "targets.example.yaml", output / "targets.example.yaml")
     shutil.copyfile(ROOT / "LICENSE", output / "LICENSE")
     with ZipFile(output / "demo-python.zip", "w", compression=ZIP_DEFLATED) as archive:
