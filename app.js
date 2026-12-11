@@ -647,19 +647,43 @@ function renderUsTarget(symbol, value) {
   const name = state.plan?.rows.find((row) => row.symbol === symbol)?.label;
   const id = `target-weight-${symbol}`;
   const card = h("div", { class: "weight-field" },
-    h("div", { class: "us-weight-heading" },
-      h("label", { class: "weight-symbol", for: id }, symbol),
-      h("button", { type: "button", class: "us-target-remove", "aria-label": `${symbol} 목표 종목 삭제`,
-        onclick: () => removeUsTarget(card, symbol) }, "삭제")),
+    h("label", { class: "weight-symbol", for: id }, symbol),
     h("span", { class: "weight-description" }, name || "목표 비중"),
     h("span", { class: "percent-input" },
       h("input", { id, type: "number", min: "0", max: "100", step: "any", inputmode: "decimal", value, "data-symbol": symbol, "aria-label": `${symbol} 목표 비중 (%)` }),
       h("span", { "aria-hidden": "true" }, "%")));
-  return card;
+  const details = h("div", { class: "target-editor" },
+    ...[["미국주식 티커", symbol], ["종목명", name || ""]].map(([label, value]) =>
+      h("label", { class: "editor-field" }, h("span", {}, label),
+        h("input", { type: "text", class: "input", readonly: true, value }))),
+    h("button", { type: "button", class: "btn small", "aria-label": `${symbol} 목표 종목 삭제`,
+      onclick: () => {
+        if (state.busy || state.loading || state.execId) return;
+        card.remove();
+        details.remove();
+        targetStatus(`${symbol} 종목을 목표 목록에서 삭제했습니다.`);
+        markEditorChanged();
+        $("us-target-add").focus();
+      } }, "삭제"));
+  return { card, details };
+}
+
+function openUsTargetEntry() {
+  if ($("us-target-add").disabled) return;
+  $("us-target-entry").hidden = false;
+  $("us-target-add").setAttribute("aria-expanded", "true");
+  targetStatus("");
+  $("us-target-symbol").focus();
+}
+
+function closeUsTargetEntry() {
+  $("us-target-entry").hidden = true;
+  $("us-target-add").setAttribute("aria-expanded", "false");
+  $("us-target-symbol").value = "";
 }
 
 function addUsTarget() {
-  if (!state.preferences || state.busy || state.loading || state.execId) return;
+  if (!state.preferences || $("us-target-entry").hidden || state.busy || state.loading || state.execId) return;
   const input = $("us-target-symbol");
   const entered = input.value.trim();
   const symbol = entered.toUpperCase();
@@ -673,26 +697,21 @@ function addUsTarget() {
     input.focus();
     return;
   }
-  const card = renderUsTarget(symbol, "0");
+  const { card, details } = renderUsTarget(symbol, "0");
   $("weight-inputs").append(card);
-  input.value = "";
+  $("us-target-editors").append(details);
+  closeUsTargetEntry();
   targetStatus(`${symbol} 종목을 추가했습니다. 목표 비중을 입력하세요.`);
   markEditorChanged();
   card.querySelector("input").focus();
 }
 
-function removeUsTarget(card, symbol) {
-  if (state.busy || state.loading || state.execId) return;
-  card.remove();
-  targetStatus(`${symbol} 종목을 목표 목록에서 삭제했습니다.`);
-  markEditorChanged();
-  $("us-target-symbol").focus();
-}
-
 function setEditorPreferences(preferences) {
   state.preferences = preferencesOnly(preferences);
-  $("weight-inputs").replaceChildren(...targetSymbols(preferences).map(symbol =>
-    renderUsTarget(symbol, preferences.weights[symbol])));
+  const rows = targetSymbols(preferences).map(symbol => renderUsTarget(symbol, preferences.weights[symbol]));
+  $("weight-inputs").replaceChildren(...rows.map(row => row.card));
+  $("us-target-editors").replaceChildren(...rows.map(row => row.details));
+  closeUsTargetEntry();
   targetStatus("");
   $("cash-mode").value = preferences.cash_usage.mode;
   cashValueInput(preferences.cash_usage.mode).value = preferences.cash_usage.mode === "amount"
@@ -1926,7 +1945,8 @@ $("pension-connect").addEventListener("submit", connectPension);
 $("home-refresh").addEventListener("click", () => loadHome(true));
 $("home-display-krw").addEventListener("click", () => selectHomeCurrency("KRW"));
 $("home-display-usd").addEventListener("click", () => selectHomeCurrency("USD"));
-$("us-target-add").addEventListener("click", addUsTarget);
+$("us-target-add").addEventListener("click", openUsTargetEntry);
+$("us-target-confirm").addEventListener("click", addUsTarget);
 $("us-target-symbol").addEventListener("input", () => targetStatus(""));
 $("us-target-symbol").addEventListener("keydown", (event) => {
   if (event.key !== "Enter" || event.isComposing) return;
@@ -1955,7 +1975,6 @@ $("preferences-form").addEventListener("submit", (event) => {
 $("save-preferences").addEventListener("click", savePreferences);
 $("reset-preferences").addEventListener("click", () => {
   if (state.busy || state.loading || state.execId) return;
-  $("us-target-symbol").value = "";
   setEditorPreferences(state.savedPreferences || state.defaultPreferences);
   markEditorChanged();
 });
