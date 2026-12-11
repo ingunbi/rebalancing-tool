@@ -190,6 +190,8 @@
     if (setupPreview) Object.assign(window.browserDemoSetup, {
       addAdditionalAccount,
       listAdditionalAccounts,
+      activeAccountId: activeAccount?.id ?? null,
+      baseAccountName: kind => setupState.base.settings[nameKey(kind)],
       accountDefaultName: kind => activeAccount?.kind === kind ? activeAccount.defaultName : undefined,
     });
   }
@@ -366,7 +368,7 @@
     if (activeAccount) {
       for (const link of document.querySelectorAll(".nav-link[data-view], .brand[href='#home']")) {
         const kind = link.dataset.view || "home";
-        if (kind !== activeAccount.kind) link.href = setupUrl(kind);
+        link.href = setupUrl(kind);
       }
     }
     function bindPreviewLink(kind, active) {

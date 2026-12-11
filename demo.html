@@ -9,16 +9,16 @@
   <title>Balance · 공개 데모</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./base.css?v=55e0f2e53178">
-  <link rel="stylesheet" href="./app.css?v=6839c5ee9a49">
+  <link rel="stylesheet" href="./app.css?v=d733f756cbd9">
   <script src="./isa-targets.js?v=2a2703cac150" defer></script>
   <script src="./shared-settings.js?v=589d06407507" defer></script>
   <script src="./nav-order.js?v=e062343e713b" defer></script>
   <script src="./irp.js?v=a88ec67c2119" defer></script>
   <script src="./kr-orders.js?v=c198e75d71d8" defer></script>
-  <script src="./app.js?v=9f168441eccd" defer></script>
+  <script src="./app.js?v=014c6bd16e0b" defer></script>
   <script src="./account-performance.js?v=9e4daceb6bb1" defer></script>
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; worker-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
-  <script src="./browser-demo.js?v=ac40cc6de5bd"></script>
+  <script src="./browser-demo.js?v=f825248c7e52"></script>
 </head>
 <body data-view="home">
   <a class="skip-link" href="#main-content">본문으로 바로 가기</a>
@@ -35,6 +35,10 @@
       <a class="nav-link" data-view="pension" href="#pension"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 17V7l6-4 6 4v10H4zm4 0v-6h4v6"/></svg><span><span data-account-default>연금저축</span><span class="nav-account-custom" data-account-name="pension" hidden></span><small>조회 · 주문</small></span></a>
       <a class="nav-link" data-view="irp" href="#irp"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="6" width="14" height="11" rx="2"/><path d="M7 6V3h6v3M3 11h14"/></svg><span><span data-account-default><span class="nav-wide-label">퇴직연금 </span>IRP</span><span class="nav-account-custom" data-account-name="irp" hidden></span><small>조회 · 리밸런싱 비교</small></span></a>
       <a class="nav-link" data-view="isa" href="#isa"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="13" rx="2"/><path d="M6 4V2m8 2V2M3 8h14m-10 4h6"/></svg><span><span data-account-default>ISA</span><span class="nav-account-custom" data-account-name="isa" hidden></span><small>조회 · 주문</small></span></a>
+    </nav>
+    <nav id="additional-account-nav" class="additional-account-nav" aria-label="추가 계좌" hidden>
+      <p class="additional-account-label" aria-hidden="true">추가 계좌</p>
+      <div id="additional-account-links" class="additional-account-links"></div>
     </nav>
     <div class="sidebar-note">
       <span class="sidebar-currency">현재 화면 통화 <b id="view-currency">USD · KRW</b></span>

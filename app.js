@@ -183,7 +183,7 @@ function setViewFromHash() {
   $("view-currency").textContent = view === "home" ? "USD · KRW" : view === "us" ? "USD" : "KRW";
   renderAccountHeading();
   document.querySelectorAll(".nav-link[data-view]").forEach((link) => {
-    if (link.dataset.view === view) link.setAttribute("aria-current", "page");
+    if (link.dataset.view === view && !window.browserDemoSetup?.activeAccountId) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   });
   if (view === "home") {
@@ -230,9 +230,10 @@ function renderAccountHeading() {
 }
 
 function renderAccountNames() {
+  const setup = window.browserDemoSetup;
   for (const element of document.querySelectorAll(".nav-account-custom")) {
     const kind = element.dataset.accountName;
-    const name = accountDisplayName(kind);
+    const name = setup?.activeAccountId ? setup.baseAccountName(kind) || homeTitles[kind] : accountDisplayName(kind);
     const custom = name !== homeTitles[kind];
     element.previousElementSibling.hidden = custom;
     element.hidden = !custom;
@@ -251,7 +252,21 @@ function renderAccountNames() {
     }
   }
   renderAccountHeading();
+  renderAdditionalAccountNav();
   if (state.view === "home" && state.home) renderHome(state.home);
+}
+
+function renderAdditionalAccountNav() {
+  const setup = window.browserDemoSetup;
+  const accounts = setup?.listAdditionalAccounts?.() || [];
+  const nav = $("additional-account-nav");
+  nav.hidden = accounts.length === 0;
+  $("additional-account-links").replaceChildren(...accounts.map(account => {
+    const name = account.name || account.defaultName || homeTitles[account.kind];
+    return h("a", { class: "nav-link", href: account.href, "aria-label": name,
+      "aria-current": account.id === setup.activeAccountId ? "page" : null },
+    h("span", { class: "additional-account-name" }, name), h("small", {}, homeTitles[account.kind]));
+  }));
 }
 
 function showAccountNameNotice(message, failed = false) {
@@ -2542,6 +2557,7 @@ setInterval(() => {
 }, 1000);
 
 setViewFromHash();
+renderAdditionalAccountNav();
 window.sharedSettings?.ready?.then(renderAccountNames).catch(() => {});
 
 // Refresh visible home only; loadHome prevents overlapping requests.
