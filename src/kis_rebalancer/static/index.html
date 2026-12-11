@@ -34,7 +34,7 @@
       <a class="nav-link" data-view="isa" href="#isa"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="13" rx="2"/><path d="M6 4V2m8 2V2M3 8h14m-10 4h6"/></svg><span>ISA<small>조회 · 주문</small></span></a>
     </nav>
     <div class="sidebar-note">
-      <span class="local-label"><span class="local-dot"></span>로컬에서 사용 중</span>
+      <span class="local-label"><span class="local-dot"></span>이 Mac에서 사용 중</span>
       <p>계좌별로 살펴보고<br>필요한 작업만 간단하게</p>
       <span class="sidebar-currency">현재 화면 통화 <b id="view-currency">USD · KRW</b></span>
     </div>
@@ -131,7 +131,7 @@
       <div class="toolbar">
         <div class="toolbar-title">
           <div class="eyebrow">미국주식 · 조회 및 리밸런싱</div>
-          <h1 id="portfolio-name">미국주식 리밸런싱</h1>
+          <h1 id="portfolio-name">미국 성장형</h1>
           <p class="page-description">현재 비중을 살펴보고, 목표에 맞게 조정하세요.</p>
           <span id="plan-meta" class="muted small"></span>
         </div>
@@ -304,6 +304,10 @@
             <span class="step-dot"></span>
             <div><div class="step-title">매수 주문</div><div class="step-detail"></div></div>
           </li>
+          <li data-step="buy-fill" data-state="todo">
+            <span class="step-dot"></span>
+            <div><div class="step-title">매수 체결 확인</div><div class="step-detail"></div></div>
+          </li>
         </ol>
         <div class="table-wrap">
           <table class="grid compact responsive-grid" id="exec-results" hidden>
@@ -404,7 +408,7 @@
               <details id="irp-advanced" class="advanced-settings"><summary>추가 설정</summary><div class="advanced-content">
                 <label class="editor-field"><span>예상 매매 비용률 (%)</span><input id="irp-fee" type="number" class="input" min="0" max="1" step="0.001" value="0.02"></label>
                 <div class="advanced-actions">
-              <button id="irp-defaults" type="button" class="btn small" hidden>목표 비중 초기화</button>
+              <button id="irp-defaults" type="button" class="btn small" hidden>기본 비중으로 되돌리기</button>
               <button id="irp-add" type="button" class="btn small">+ 종목 추가</button>
                 </div>
                 <div id="irp-target-editors" class="target-editors"></div>
@@ -461,7 +465,6 @@
             <span class="legend-item"><span class="legend-target"></span>목표</span>
           </span>
         </div>
-        <p id="irp-after-sale" class="order-estimate" hidden></p>
         <div class="table-wrap">
           <table class="grid responsive-grid">
             <thead>
@@ -486,6 +489,12 @@
           <div id="kr-action-title" class="order-action-title"></div>
           <div id="kr-order-message" role="status" class="muted small"></div>
         </div>
+        <label class="order-price-mode"><span>주문 가격</span>
+          <select id="kr-order-price-mode" class="input">
+            <option value="current">현재가 지정가</option>
+            <option value="best">상대 1호가 · 바로 체결</option>
+          </select>
+        </label>
         <button id="kr-order-prepare" class="btn primary order-action-button" type="button" disabled>리밸런싱 실행…</button>
       </div>
 
@@ -509,6 +518,10 @@
           <li data-step="buy" data-state="todo">
             <span class="step-dot"></span>
             <div><div class="step-title">매수 주문</div><div class="step-detail"></div></div>
+          </li>
+          <li data-step="buy-fill" data-state="todo">
+            <span class="step-dot"></span>
+            <div><div class="step-title">매수 체결 확인</div><div class="step-detail"></div></div>
           </li>
         </ol>
         <div class="table-wrap">
@@ -595,6 +608,11 @@
         <span>새 지정가</span>
         <input id="order-change-price" class="input" type="number" step="any" inputmode="decimal">
       </label>
+      <div id="order-change-quick" class="order-change-quick" hidden>
+        <button id="order-change-best" type="button" class="btn small" disabled>상대 1호가</button>
+        <button id="order-change-market" type="button" class="btn small" aria-pressed="false">시장가로 정정</button>
+      </div>
+      <p id="order-change-book" class="muted small" hidden></p>
       <p id="order-change-estimate" class="muted small" hidden></p>
       <p id="order-change-status" role="status"></p>
       <div class="modal-actions">

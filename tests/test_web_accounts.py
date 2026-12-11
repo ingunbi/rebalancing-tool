@@ -199,8 +199,9 @@ def test_demo_accounts_each_show_their_own_fake_holdings(tmp_path):
     assert all(not (symbols[a] & symbols[b]) for a in symbols for b in symbols if a < b)
 
 
+@pytest.mark.parametrize("price_mode", ["current", "best"])
 @pytest.mark.parametrize(("kind", "label"), [("domestic", "국내주식"), ("isa", "ISA"), ("pension", "연금저축")])
-def test_demo_kr_batch_sells_then_buys_and_updates_only_its_own_account(tmp_path, kind, label):
+def test_demo_kr_batch_sells_then_buys_and_updates_only_its_own_account(tmp_path, kind, label, price_mode):
     def forbidden(*args):
         pytest.fail("A demo must not create a live broker")
 
@@ -214,7 +215,8 @@ def test_demo_kr_batch_sells_then_buys_and_updates_only_its_own_account(tmp_path
     order_path = f"/api/{kind}/orders"
     liquidate = [{key: row[key] for key in ("symbol", "name")} | {"weight": "0"} for row in before[kind]]
     draft = {"targets": [*liquidate, {"symbol": "379800", "name": "KODEX 미국S&P500", "weight": "100"}],
-             "cash_mode": "deposit", "cash": "0", "fee_pct": "0.15", "buy_limit": "120000"}
+             "cash_mode": "deposit", "cash": "0", "fee_pct": "0.15", "buy_limit": "120000",
+             "price_mode": price_mode}
 
     status, plan = request(app, "POST", f"{order_path}/prepare", draft)
     assert status == 200, plan
@@ -233,6 +235,7 @@ def test_demo_kr_batch_sells_then_buys_and_updates_only_its_own_account(tmp_path
     clock[0] += 3
     result = request(app, "GET", order_path)[1]["execution"]
     assert all(row["filled"] for row in result["records"])
+    assert result["fills_status"] == "ok" and all(row["filled_qty"] == row["qty"] for row in result["records"])
     assert request(app, "GET", f"{order_path}/open")[1]["orders"] == []
     fills = request(app, "GET", f"/api/fills/{kind}")[1]["orders"]
     assert len(fills) == len(result["records"]) and all(fill["result"] == "filled" for fill in fills)

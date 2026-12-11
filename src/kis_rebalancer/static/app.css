@@ -303,6 +303,7 @@ body[data-view="home"] .breadcrumb { display: block; }
 .tag.sell { color: var(--sell); background: var(--sell-bg); }
 .tag.ok { color: var(--ok); background: var(--ok-bg); }
 .tag.fail { color: var(--danger); background: var(--danger-bg); }
+.tag.pending { color: var(--warn); background: var(--warn-bg); }
 
 /* 안내와 실행 */
 .notices { display: grid; gap: 7px; }
@@ -731,3 +732,12 @@ dialog::backdrop { background: rgba(16, 34, 27, .4); backdrop-filter: blur(3px);
 #kr-order-panel, #kr-open-orders { scroll-margin-top: 100px; }
 #kr-order-history { margin: 18px 0 0; }
 #kr-rebalance-summary button.text-link { border: 0; border-top: 1px solid #dfe8dc; background: transparent; font-family: inherit; text-align: left; cursor: pointer; }
+
+/* 미체결 정정: 상대 1호가·시장가 */
+.order-change-quick { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.order-change-quick .btn[aria-pressed="true"] { background: var(--ink, #12332b); border-color: var(--ink, #12332b); color: #fff; }
+#order-change-book { margin-top: 8px; }
+
+/* 원화 리밸런싱 주문 가격 선택 */
+.order-price-mode { display: flex; flex-direction: column; gap: 4px; min-width: 180px; font-size: 12px; color: var(--muted, #6b7a75); }
+.order-price-mode .input { height: 38px; }

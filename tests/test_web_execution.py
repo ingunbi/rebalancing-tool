@@ -220,3 +220,37 @@ def test_lost_sell_only_response_can_be_found_in_latest_execution(setup):
     assert state["active_execution"] is None
     assert state["latest_execution"]["exec_id"] == execution["exec_id"]
     assert state["latest_execution"]["results"][0]["order_no"] == "ORDER-1"
+
+
+def test_amended_us_sale_keeps_waiting_buys_on_the_new_order_number(setup):
+    from kis_rebalancer.config import ConfigError
+    from kis_rebalancer.models import ChangeTarget
+    app, broker, tmp_path = setup
+    _, execution = start(app)
+    ex = app.executions[execution["exec_id"]]
+    assert ex.state == "awaiting_buys" and ex.sell_order_nos == {"ORDER-1"}
+    identity = app._us_broker_key(broker)
+    target = ChangeTarget("ORDER-1", "AAA", "sell", 50, D("100"), None, "NASD")
+    with pytest.raises(ConfigError, match="자동 매수 대기를 먼저 취소"):
+        app._guard_order_change("us", identity, target, "cancel")
+    app._guard_order_change("us", identity, target, "amend")
+    app._link_amended_sale("us", identity, target, "ORDER-9")
+    assert ex.sell_order_nos == {"ORDER-1", "ORDER-9"}
+    assert saved_log(tmp_path)["amended_sell_order_nos"] == ["ORDER-9"]
+
+
+def test_us_execution_fills_match_buy_order_numbers_near_the_run_date(setup):
+    app, broker, _ = setup
+    _, execution = start(app)
+    request(app, "POST", f"/api/execute/{execution['exec_id']}/buys")
+    ex = app.executions[execution["exec_id"]]
+    buys = [r for r in ex.results if r.side is Side.BUY]
+    today = ex.log["started_at"][:10]
+    entries = [{"side": "buy", "order_no": buys[0].order_no, "date": today, "filled_qty": str(buys[0].qty)},
+               {"side": "buy", "order_no": buys[1].order_no, "date": "2000-01-01", "filled_qty": "1"}]
+    app.execution_history = lambda kind: {"status": "ok", "entries": entries}
+    result = request(app, "GET", f"/api/execute/{execution['exec_id']}/fills")
+    assert result == {"status": "ok", "fills": {buys[0].order_no: buys[0].qty, buys[1].order_no: 0}}
+    app.execution_history = lambda kind: {"status": "error", "entries": []}
+    assert request(app, "GET", f"/api/execute/{execution['exec_id']}/fills")["status"] == "unavailable"
+    request(app, "GET", "/api/execute/missing/fills", status=404)

@@ -28,8 +28,24 @@ KST = ZoneInfo('Asia/Seoul')
 TTL = 180
 
 
+PRICE_MODES = ('current', 'best')
+
+
 class InsufficientFunds(ConfigError):
     pass
+
+
+def best_price(broker, row):
+    """바로 체결되는 상대 1호가: 매도는 매수 1호가, 매수는 매도 1호가."""
+    quote = broker.best_quote(row['symbol'])
+    price = quote.get('bid' if row['side'] == 'sell' else 'ask')
+    try:
+        value = Decimal(str(price))
+        if not value.is_finite() or value <= 0 or value != int(value):
+            raise ValueError
+    except (ArithmeticError, ValueError):
+        raise ConfigError(f"{row.get('name') or row['symbol']} 상대 1호가를 확인하지 못했습니다. 현재가 주문으로 바꾸거나 다시 시도하세요.") from None
+    return str(int(value))
 
 
 def required_number(value):
@@ -135,12 +151,22 @@ class OrderBroker:
         return ChangeTarget(order_no, symbol, side, int(qty), required_number(row.get('ord_unpr')),
                             date, exchange, branch, order_type)
 
-    def change_order(self, order, price):
+    def best_quote(self, symbol, exchange=None):
+        # 호가는 KRX 기준입니다. 공식 예제 inquire_asking_price_exp_ccn의 output1 필드를 사용합니다.
+        data, _ = self.client.request('GET', '/uapi/domestic-stock/v1/quotations/inquire-asking-price-exp-ccn',
+                                      'FHKST01010200', params={'FID_COND_MRKT_DIV_CODE': 'J', 'FID_INPUT_ISCD': symbol})
+        out = data.get('output1') or {}
+        return {'bid': out.get('bidp1'), 'bid_qty': out.get('bidp_rsqn1'),
+                'ask': out.get('askp1'), 'ask_qty': out.get('askp_rsqn1')}
+
+    def change_order(self, order, price, *, market=False):
+        # 정정은 원주문의 단가 또는 주문구분을 바꿉니다. 시장가(01)는 단가 0으로 보냅니다.
+        amend = market or price is not None
         data, _ = self.client.request(
             'POST', '/uapi/domestic-stock/v1/trading/order-rvsecncl', 'TTTC0013U',
             body={**self.acct(), 'KRX_FWDG_ORD_ORGNO': order.branch, 'ORGN_ODNO': order.order_no,
-                  'ORD_DVSN': order.order_type, 'RVSE_CNCL_DVSN_CD': '01' if price is not None else '02',
-                  'ORD_QTY': str(order.qty), 'ORD_UNPR': str(int(price)) if price is not None else '0',
+                  'ORD_DVSN': '01' if market else order.order_type, 'RVSE_CNCL_DVSN_CD': '01' if amend else '02',
+                  'ORD_QTY': str(order.qty), 'ORD_UNPR': str(int(price)) if price is not None and not market else '0',
                   'QTY_ALL_ORD_YN': 'N', 'EXCG_ID_DVSN_CD': order.exchange, 'CNDT_PRIC': ''},
             retry=False,
         )
@@ -177,10 +203,17 @@ class OrderBroker:
     def sales_filled(self, kind, sales, day):
         entries, _, _ = fills.fetch(self.client, kind, today=day, start=day)
         for sale in sales:
-            matches = [entry for entry in entries if entry['date'] == day.isoformat()
-                       and entry['side'] == 'sell' and entry['symbol'] == sale['symbol']
-                       and entry['order_no'].lstrip('0') == sale['order_no'].lstrip('0')]
-            if len(matches) != 1 or Decimal(matches[0]['filled_qty']) < sale['qty']:
+            # 가격 정정된 매도는 원주문과 정정 주문의 체결을 합칩니다.
+            numbers = {n.lstrip('0') for n in [sale['order_no'], *sale.get('amended_order_nos', [])]}
+            filled = {}
+            for entry in entries:
+                number = entry['order_no'].lstrip('0')
+                if (entry['date'] == day.isoformat() and entry['side'] == 'sell'
+                        and entry['symbol'] == sale['symbol'] and number in numbers):
+                    if number in filled:
+                        return False
+                    filled[number] = Decimal(entry['filled_qty'])
+            if sum(filled.values(), Decimal(0)) < sale['qty']:
                 return False
         return bool(sales)
 
@@ -260,7 +293,8 @@ class OrderService:
                          key=lambda r: r['at'], reverse=True)
         if self.demo:
             fills = {row['order_no'] for row in client.executions()}
-            records = [{**row, 'filled': row['order_no'] in fills} for row in records]
+            records = [{**row, 'filled': row['order_no'] in fills,
+                        'filled_qty': row['qty'] if row['order_no'] in fills else 0} for row in records]
         jobs = [job for job in self.queued() if job['kind'] == kind and job['identity'] == ident]
         execution = None
         latest = records[0] if records else None
@@ -273,6 +307,8 @@ class OrderService:
             source = group[0] if group else job
             execution = {**result, 'env': source['env'], 'account': source['account'],
                          'deferred': self.public(job) if job else None}
+            if self.demo:
+                execution['fills_status'] = 'ok'
         return {'records': [self.public(row) for row in records[:30]],
                 'deferred': [self.public(job) for job in jobs[:10]], 'execution': execution}
 
@@ -304,6 +340,9 @@ class OrderService:
 
     def prepare(self,kind,data):
         self.plans.pop(kind,None)
+        price_mode = data.get('price_mode', 'current')
+        if price_mode not in PRICE_MODES:
+            raise ConfigError('주문 가격 방식을 확인하세요.')
         targets,mode,cash,fee=irp_plan.validate(data)
         buy_limit=irp_plan.buy_limit_from(data)
         if mode=='simulation':raise ConfigError('가상 현금 비교에서는 주문할 수 없습니다.')
@@ -322,13 +361,16 @@ class OrderService:
                          'qty':abs(row['trade_qty']),'limit_price':str(int(price))})
         rows.sort(key=lambda r: r['side'] != 'sell')
         if not rows:raise ConfigError('현재 비교 결과에 주문할 수량이 없습니다.')
+        if price_mode == 'best':
+            for row in rows:
+                row['limit_price'] = best_price(broker, row)
         plan={'id':secrets.token_hex(16),'kind':kind,'identity':identity(client),
               'account':client.creds.masked_account,'env':client.creds.env,'at':self.now().isoformat(),
               'expires_at':(self.now()+timedelta(seconds=TTL)).isoformat(),'rows':rows,
               'fingerprint':fingerprint(snapshot),'settled_cash':settled_cash,'fee':fee,
               'cash': result['cash'], 'reserve': str(Decimal(settled_cash) - Decimal(result['cash'])),
               'buy_budget': result['buy_budget'], 'buy_budget_live': result['buy_budget_live'],
-              'buy_limit': result['buy_limit'],
+              'buy_limit': result['buy_limit'], 'price_mode': price_mode,
               'sale_proceeds_only': result['sale_proceeds_only'],
               'excluded_buys': [{'symbol': row['symbol'], 'name': row['name'], 'qty': row['excluded_buy_qty']}
                                 for row in result['rows'] if row.get('excluded_buy_qty')]}
@@ -405,7 +447,7 @@ class OrderService:
             return self.batch_result(records, symbols)
         now = self.now().astimezone(KST)
         job = {key: plan[key] for key in ('id', 'kind', 'identity', 'env', 'account', 'excluded_buys',
-                                         'buy_limit', 'sale_proceeds_only')}
+                                         'buy_limit', 'sale_proceeds_only', 'price_mode')}
         job.update(state='waiting', date=now.date().isoformat(), at=now.isoformat(), fee=str(plan['fee']), reserve=str(reserve),
                    sales=[{key: sale[key] for key in ('symbol', 'qty', 'order_no')} for sale in records],
                    rows=buys, symbols=symbols, message='매도 전량 체결 후 주문가능금액을 확인합니다.' if records else '주문가능금액을 확인합니다.')
@@ -528,6 +570,10 @@ class OrderService:
             limit -= sum(self.buy_cost(r, fee) for r in records if r['side'] == 'buy' and r['state'] == 'accepted')
         try:
             if 'selected' not in job:
+                if job.get('price_mode') == 'best':
+                    # 매도 체결을 기다린 뒤라 매수 직전의 매도 1호가로 다시 정합니다.
+                    for row in job['rows']:
+                        row['limit_price'] = best_price(broker, row)
                 requests = {}
                 balances = []
                 for row in job['rows']:

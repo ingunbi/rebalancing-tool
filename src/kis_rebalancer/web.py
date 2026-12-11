@@ -21,7 +21,7 @@ import webbrowser
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -332,7 +332,8 @@ class WebApp:
         self.account_provider = account_provider
         self.kr_orders = kr_orders.OrderService(account_provider, Path(targets_path).parent / "history" / "kr-orders")
         self.order_changes = OrderChanges(self.targets_path.parent / "history" / "order-changes",
-                                          clock, self._order_change_context, self._guard_order_change)
+                                          clock, self._order_change_context, self._guard_order_change,
+                                          self._link_amended_sale)
         self.latest: PlanRecord | None = None
         self.executions: dict[str, Execution] = {}
         self._lock = threading.Lock()
@@ -358,6 +359,9 @@ class WebApp:
                 return self._redirect("/login")
             if len(body) > MAX_BODY:
                 raise HttpError(413, "요청이 너무 큽니다.")
+            # Public static bridge: only browser-local preferences, no API or session access.
+            if method == "GET" and path in ("/settings-transfer.html", "/settings-transfer.js"):
+                return self._static(method, path)
             if self.auth is not None:
                 auth_response = self._authenticate(method, path, headers, body)
                 if auth_response is not None:
@@ -476,7 +480,7 @@ class WebApp:
     def _static(self, method: str, path: str) -> Response:
         if method != "GET":
             raise HttpError(405, "지원하지 않는 요청입니다.")
-        name = {"/": "index.html", "/app.js": "app.js", "/app.css": "app.css", "/irp.js": "irp.js", "/kr-orders.js": "kr-orders.js", "/isa-targets.js": "isa-targets.js", "/nav-order.js": "nav-order.js", "/shared-settings.js": "shared-settings.js", "/account-performance.js": "account-performance.js"}.get(path)
+        name = {"/": "index.html", "/app.js": "app.js", "/app.css": "app.css", "/irp.js": "irp.js", "/kr-orders.js": "kr-orders.js", "/isa-targets.js": "isa-targets.js", "/nav-order.js": "nav-order.js", "/shared-settings.js": "shared-settings.js", "/account-performance.js": "account-performance.js", "/settings-transfer.html": "settings-transfer.html", "/settings-transfer.js": "settings-transfer.js"}.get(path)
         if name is None:
             raise HttpError(404, "없는 페이지입니다.")
         content = (STATIC / name).read_bytes()
@@ -505,6 +509,8 @@ class WebApp:
             case "POST", [kind, "orders", "cancel-deferred"] if kind in kr_orders.KINDS:
                 return self.kr_orders.cancel_deferred(kind, data)
             case "POST", [kind, "orders", "change", operation] if kind in ("us", *kr_orders.KINDS):
+                if operation == "quote":
+                    return self.order_changes.quote(kind, data)
                 if operation == "prepare":
                     return self.order_changes.prepare(kind, data)
                 if operation == "execute":
@@ -525,7 +531,7 @@ class WebApp:
             case "GET", [kind, "orders", "open"] if kind in kr_orders.KINDS:
                 return self.kr_orders.open_orders(kind)
             case "GET", [kind, "orders"] if kind in kr_orders.KINDS:
-                return self.kr_orders.records(kind)
+                return self._with_execution_fills(kind, self.kr_orders.records(kind))
             case "GET", ["status"]:
                 return self.status()
             case "GET", ["overview"]:
@@ -562,12 +568,14 @@ class WebApp:
                 quotes = self.account_provider.account_quotes(kind, [t["symbol"] for t in targets])
                 if kind in kr_orders.KINDS:
                     return self.kr_orders.compare(kind, snapshot, targets, mode, cash, fee, quotes, buy_limit=buy_limit)
-                result = irp_plan.compare(snapshot, targets, mode, cash, fee, quotes, buy_limit=buy_limit)
+                # IRP도 다른 계좌처럼 매도대금을 매수 예산에 넣어 한 번에 목표 비중을 맞춥니다.
+                result = irp_plan.compare(snapshot, targets, mode, cash, fee, quotes, preview=True, buy_limit=buy_limit)
                 if snapshot.get("env") == "real" and mode != "simulation":
                     prices = {row["symbol"]: Decimal(row["price"]) for row in result["rows"] if row["target_qty"] > row["qty"]}
                     buying_power = self.account_provider.irp_buying_power(prices, fee) if prices else {}
-                    return irp_plan.compare(snapshot, targets, mode, cash, fee, quotes, buy_limit=buy_limit,
-                                            buying_power=buying_power, current_only=True)
+                    if buying_power:
+                        return irp_plan.compare(snapshot, targets, mode, cash, fee, quotes, preview=True,
+                                                buy_limit=buy_limit, buying_power=buying_power)
                 return result
             case "GET", ["accounts", kind]:
                 return self.account_snapshot(kind)
@@ -590,6 +598,8 @@ class WebApp:
             case "POST", ["execute"]:
                 return self.start_execution(str(data.get("plan_id", "")), str(data.get("confirm", "")), auto_buy=data.get("auto_buy") is True,
                                             reuse_sale_proceeds=data.get("reuse_sale_proceeds") is True)
+            case "GET", ["execute", exec_id, "fills"]:
+                return self.execution_fills(exec_id)
             case "GET", ["execute", exec_id]:
                 return self.execution_status(exec_id)
             case "POST", ["execute", exec_id, "buys"]:
@@ -745,6 +755,35 @@ class WebApp:
         if client is not None:
             result.update(self._confirmed_order_history(kind, client, broker, result['entries']))
         self._fill_cache[kind] = (self.clock(), result)
+        return result
+
+    def _with_execution_fills(self, kind, result):
+        """오늘 실행한 주문에 한투 체결 수량을 붙입니다. 접수만으로 체결을 추정하지 않습니다."""
+        execution = result.get("execution")
+        if (execution or {}).get("fills_status") == "ok":  # 데모는 모의 체결을 이미 표시합니다.
+            return result
+        records = (execution or {}).get("records") or []
+        today = datetime.now(kr_orders.KST).date().isoformat()
+        if not records or not all(r.get("at", "").startswith(today) and r.get("order_no") for r in records):
+            return result
+        fills = self.execution_history(kind)
+        if fills.get("status") not in (None, "ok"):
+            execution["fills_status"] = "unavailable"
+            return result
+        amended = {}
+        for sale in ((execution.get("deferred") or {}).get("sales") or []):
+            amended[sale["order_no"].lstrip("0")] = [n.lstrip("0") for n in sale.get("amended_order_nos", [])]
+        filled = {}
+        for entry in fills.get("entries", []):
+            if entry.get("date") == today:
+                key = (entry["side"], entry["symbol"], str(entry["order_no"]).lstrip("0"))
+                filled[key] = filled.get(key, Decimal(0)) + Decimal(str(entry["filled_qty"]))
+        for record in records:
+            number = record["order_no"].lstrip("0")
+            numbers = [number, *amended.get(number, [])] if record["side"] == "sell" else [number]
+            total = sum((filled.get((record["side"], record["symbol"], n), Decimal(0)) for n in numbers), Decimal(0))
+            record["filled_qty"] = int(min(total, Decimal(record["qty"])))
+        execution["fills_status"] = "ok"
         return result
 
     def _confirmed_order_history(self, kind, client, broker, entries):
@@ -921,23 +960,49 @@ class WebApp:
                 return self.kr_orders.broker_factory(client), kr_orders.identity(client)
         raise ConfigError("이 계좌에서 미체결 주문을 정정·취소할 수 없습니다.")
 
-    def _guard_order_change(self, kind, identity, target):
+    @staticmethod
+    def _same_order(numbers, order_no):
+        return order_no.lstrip("0") in {str(number).lstrip("0") for number in numbers}
+
+    def _waiting_us_sale(self, identity, target):
+        active = self._active()
+        if (active and active.state == "awaiting_buys" and self._us_broker_key(active.record.broker) == identity
+                and self._same_order(active.sell_order_nos, target.order_no)):
+            return active
+        return None
+
+    def _waiting_kr_sales(self, identity, target):
+        for job in self.kr_orders.queued():
+            if job["identity"] != identity or job["state"] != "waiting":
+                continue
+            for sale in job["sales"]:
+                if sale["symbol"] == target.symbol and self._same_order(
+                        [sale["order_no"], *sale.get("amended_order_nos", [])], target.order_no):
+                    yield job, sale
+
+    def _guard_order_change(self, kind, identity, target, action):
+        if target.side != "sell" or action != "cancel":
+            # 가격·시장가 정정은 자동 매수가 새 주문번호를 따라가므로 막지 않습니다.
+            return
+        waiting = (self._waiting_us_sale(identity, target) if kind == "us"
+                   else next(self._waiting_kr_sales(identity, target), None))
+        if waiting:
+            raise ConfigError("이 매도를 기다리는 자동 매수가 있습니다. 취소하려면 사이트에서 자동 매수 대기를 먼저 취소하세요. "
+                              "가격 정정과 시장가 정정은 바로 할 수 있습니다.")
+
+    def _link_amended_sale(self, kind, identity, target, receipt):
         if target.side != "sell":
             return
         if kind == "us":
-            active = self._active()
-            waiting = (active and active.state == "awaiting_buys"
-                       and self._us_broker_key(active.record.broker) == identity
-                       and any(row.side is Side.SELL and row.symbol == target.symbol
-                               and row.order_no.lstrip("0") == target.order_no.lstrip("0")
-                               for row in active.results))
-        else:
-            waiting = any(job["identity"] == identity and job["state"] == "waiting"
-                          and any(row["symbol"] == target.symbol
-                                  and row["order_no"].lstrip("0") == target.order_no.lstrip("0") for row in job["sales"])
-                          for job in self.kr_orders.queued())
-        if waiting:
-            raise ConfigError("이 매도를 기다리는 자동 매수가 있습니다. 사이트에서 자동 매수 대기를 취소한 뒤 정정·취소하세요.")
+            active = self._waiting_us_sale(identity, target)
+            if active:
+                active.sell_order_nos.add(receipt)
+                active.log.setdefault("amended_sell_order_nos", []).append(receipt)
+                self._save(active)
+            return
+        for job, sale in list(self._waiting_kr_sales(identity, target)):
+            sale.setdefault("amended_order_nos", []).append(receipt)
+            self.kr_orders.save(job, queue=True)
 
     def _active(self) -> Execution | None:
         return next((e for e in self.executions.values() if e.state != "done"), None)
@@ -947,6 +1012,27 @@ class WebApp:
         if ex is None:
             raise HttpError(404, "주문 기록을 찾을 수 없습니다.", "not_found")
         return ex
+
+    def execution_fills(self, exec_id: str) -> dict:
+        """미국주식 실행의 매수 체결 수량. 접수만으로 체결을 추정하지 않습니다."""
+        ex = self._execution(exec_id)
+        buys = [r for r in ex.results if r.ok and r.order_no and r.side is Side.BUY]
+        if not buys:
+            return {"status": "ok", "fills": {}}
+        history = self.execution_history("us")
+        if history.get("status") not in (None, "ok"):
+            return {"status": "unavailable", "fills": {}}
+        started = datetime.fromisoformat(ex.log["started_at"]).date()
+        # 한국 시간 밤의 미국 주문은 미국 날짜로 기록될 수 있어 전후 하루를 봅니다. 주문번호는 날마다 다시 쓰입니다.
+        days = {(started + timedelta(days=d)).isoformat() for d in (-1, 0, 1)}
+        numbers = {r.order_no.lstrip("0") for r in buys}
+        filled: dict[str, Decimal] = {}
+        for entry in history.get("entries", []):
+            number = str(entry.get("order_no", "")).lstrip("0")
+            if entry.get("side") == "buy" and number in numbers and entry.get("date") in days:
+                filled[number] = filled.get(number, Decimal(0)) + Decimal(str(entry["filled_qty"]))
+        return {"status": "ok", "fills": {r.order_no: int(min(filled.get(r.order_no.lstrip("0"), Decimal(0)), r.qty))
+                                          for r in buys}}
 
     def _save(self, ex: Execution) -> str:
         ex.log["state"] = ex.state
@@ -1218,7 +1304,8 @@ class WebApp:
                 results = [OrderResult(**{**r, 'side': Side(r['side']), 'limit_price': Decimal(r['limit_price'])})
                            for r in log['results']]
                 ex = Execution(log['exec_id'], record, log['state'],
-                               {r.order_no for r in results if r.side is Side.SELL and r.ok}, results, log, path)
+                               {r.order_no for r in results if r.side is Side.SELL and r.ok}
+                               | set(log.get('amended_sell_order_nos', [])), results, log, path)
                 self.executions[ex.id] = ex
                 if ex.state == 'running' or (ex.state == 'awaiting_buys' and log.get('pending_order')):
                     self._failed_execution(ex, KeyboardInterrupt('서버 재시작 전 접수 여부를 확인하세요.'))

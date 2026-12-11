@@ -33,6 +33,24 @@ def test_sell_proceeds_fund_buys_and_fee_budget_is_respected():
     assert sum(Decimal(x['after_pct']) for x in r['rows'])+Decimal(r['cash_after_pct'])==100
 
 
+def test_nearest_share_rounding_spends_sale_proceeds_like_us_account():
+    # 내림이면 6주를 팔고 5주만 사서 1만 원이 남습니다. 미국주식처럼 반올림하면 매도대금을 모두 씁니다.
+    r=plan({'targets':[{'symbol':'111111','weight':'49.9'},{'symbol':'222222','weight':'50.1'}],
+            'fee_pct':0}, snapshot(10))
+    assert [x['trade_qty'] for x in r['rows']]==[-5,5]
+    assert Decimal(r['cash_after'])==0
+
+
+def test_short_budget_buys_the_most_underweight_share_first():
+    args=irp_plan.validate({'targets':[{'symbol':'111111','weight':60},{'symbol':'222222','weight':40}],
+                            'cash_mode':'simulation','cash':100000,'fee_pct':0})
+    r=irp_plan.compare(snapshot(),*args,{'111111':{'price':'10000'},'222222':{'price':'10000'}},
+                       buy_limit=Decimal(15000))
+    assert [x['trade_qty'] for x in r['rows']]==[1,0]
+    assert [x['excluded_buy_qty'] for x in r['rows']]==[5,4]
+    assert r['adjusted']
+
+
 @pytest.mark.parametrize('weight',[101,-1,'NaN','Infinity',True,None])
 def test_rejects_invalid_weights(weight):
     with pytest.raises(ConfigError):
@@ -79,54 +97,57 @@ def test_cash_target_and_large_budget_finish_with_nonnegative_cash():
     assert r['rows'][0]['trade_qty']==700000000000
 
 
-@pytest.mark.parametrize('limit,available,expected', [('25000','40000',2), ('40000','19000',1)])
-def test_irp_current_plan_uses_live_limits_and_excludes_projected_sale_proceeds(limit, available, expected):
+def test_irp_buy_limit_caps_cash_plus_sale_proceeds():
     data = {'targets': [{'symbol':'111111','weight':0}, {'symbol':'222222','weight':50},
                         {'symbol':'333333','weight':25}, {'symbol':'444444','weight':25}]}
     targets,mode,cash,fee = irp_plan.validate(data)
     result = irp_plan.compare(snapshot(10,'100000'), targets, mode, cash, fee,
-                              {r['symbol']:{'price':'10000'} for r in targets},
-                              buy_limit=Decimal(limit), current_only=True,
-                              buying_power={'222222':(Decimal(available),1), '333333':(Decimal(available),3)})
-    sales, first, second, unavailable = result['rows']
-    assert sales['trade_qty'] == -10
-    assert first['buy_now_qty'] <= 1 and first['buy_now_qty'] + second['buy_now_qty'] == expected
-    assert unavailable['buy_now_qty'] is None and unavailable['trade_qty'] == 0
-    assert Decimal(result['buy_budget']) == min(Decimal(limit), Decimal(available))
-    assert Decimal(result['after_sale']['buy_cost']) <= Decimal(limit)
-    assert result['read_only'] and 'plan_id' not in result
+                              {r['symbol']:{'price':'10000'} for r in targets}, preview=True,
+                              buy_limit=Decimal('25000'),
+                              buying_power={'222222':(Decimal('40000'),1), '333333':(Decimal('40000'),3)})
+    sale, *buys = result['rows']
+    assert sale['trade_qty'] == -10
+    assert sum(row['trade_qty'] for row in buys) == 2
+    assert Decimal(result['buy_budget']) == Decimal('25000')
+    assert result['adjusted'] and result['read_only'] and 'plan_id' not in result
 
 
-def test_irp_zero_limit_uses_sale_proceeds_and_preserves_cash():
+def test_irp_zero_limit_buys_with_sale_proceeds_like_us_account():
     targets, mode, cash, fee = irp_plan.validate({
         'targets': [{'symbol': '111111', 'weight': 0}, {'symbol': '222222', 'weight': 100}],
     })
     quotes = {r['symbol']: {'price': '10000'} for r in targets}
-    result = irp_plan.compare(snapshot(10, '200000'), targets, mode, cash, fee, quotes,
-                              buy_limit=Decimal(0), current_only=True,
-                              buying_power={'222222': (Decimal(200000), 20)})
+    # 지금 주문가능현금이 0이어도 매도대금으로 매수 수량을 계획합니다.
+    result = irp_plan.compare(snapshot(10, '200000'), targets, mode, cash, fee, quotes, preview=True,
+                              buy_limit=Decimal(0), buying_power={'222222': (Decimal(0), 0)})
     sell, buy = result['rows']
     assert result['sale_proceeds_only'] and result['buy_limit'] is None
-    assert Decimal(result['cash']) == Decimal(result['buy_budget']) == 0
-    assert sell['trade_qty'] == -10 and buy['buy_now_qty'] == 0
-    assert buy['buy_after_sale_qty'] == 9
-    assert Decimal(result['after_sale']['buy_budget']) == Decimal('99980')
+    assert Decimal(result['cash']) == 0
+    assert sell['trade_qty'] == -10 and buy['trade_qty'] == 9
+    assert Decimal(result['buy_budget']) == Decimal('99980')
+    assert Decimal(result['buys']) <= Decimal(result['sells'])
+    assert 'after_sale' not in result and 'buy_now_qty' not in buy
 
 
-def test_irp_post_sale_preview_skips_unaffordable_buy_but_fills_next_symbol():
-    data = {'targets': [{'symbol': '111111', 'weight': 0}, {'symbol': '222222', 'weight': 60},
-                        {'symbol': '333333', 'weight': 40}]}
-    targets, mode, cash, fee = irp_plan.validate(data)
-    quotes = {'111111': {'price': '10000'}, '222222': {'price': '20000'}, '333333': {'price': '5000'}}
-    result = irp_plan.compare(snapshot(10, '728'), targets, mode, cash, fee, quotes,
-                              buy_limit=Decimal(12000), current_only=True,
-                              buying_power={symbol: (Decimal(728), 0) for symbol in ('222222', '333333')})
-    _, larger_gap, smaller_gap = result['rows']
-    assert larger_gap['buy_now_qty'] == smaller_gap['buy_now_qty'] == 0
-    assert larger_gap['buy_after_sale_qty'] == 0 and 'after_sale_buy_rank' not in larger_gap
-    assert smaller_gap['buy_after_sale_qty'] == 2 and smaller_gap['after_sale_buy_rank'] == 1
-    assert Decimal(result['after_sale']['buy_cost']) == Decimal('10002')
-    assert Decimal(result['after_sale']['buy_budget']) == Decimal('12000')
+def test_irp_route_spends_sale_proceeds_when_live_cash_is_zero(tmp_path):
+    class Provider(AccountProvider):
+        def snapshot(self, kind):
+            assert kind == 'irp'
+            return {**snapshot(10, '0'), 'env': 'real'}
+        def account_quotes(self, kind, symbols):
+            return {s: {'price': '10000'} for s in symbols}
+        def irp_buying_power(self, prices, fee):
+            return {s: (Decimal(0), 0) for s in prices}
+    def forbidden(_): raise AssertionError('Trading broker must not be used')
+    app = web.WebApp(targets_path=tmp_path/'absent.yaml', broker_factory=forbidden,
+                     account_provider=Provider(), token='test', allowed_hosts={'localhost'})
+    data = {'targets': [{'symbol':'111111','weight':0}, {'symbol':'222222','weight':100}], 'buy_limit': 0}
+    r = app.handle('POST', '/api/irp/compare', {'Host':'localhost','X-Rebalancer-Token':'test'},
+                   json.dumps(data).encode())
+    assert r.status == 200, r.body
+    sell, buy = json.loads(r.body)['rows']
+    assert sell['trade_qty'] == -10 and buy['trade_qty'] == 9
+    assert app.latest is None and app.executions == {}
 
 
 def test_compare_route_never_creates_executable_plan(tmp_path):
@@ -143,13 +164,12 @@ def test_compare_route_never_creates_executable_plan(tmp_path):
     assert app.handle('POST','/api/irp/compare',{'Host':'localhost'},b'{}').status==403
 
 
-def test_demo_targets_and_separate_isa_comparison_route(tmp_path):
+def test_isa_sheet_defaults_and_separate_comparison_route(tmp_path):
     from pathlib import Path
     raw = (Path(web.__file__).parent / 'static/isa-targets.js').read_text()
     defaults = json.loads(raw.removeprefix('window.ISA_TARGETS = ').rstrip(';\n'))
     targets = defaults['targets']
-    assert [(t['symbol'], t['weight']) for t in targets] == [
-        ('069500','45'),('305080','25'),('379800','30')]
+    assert [(t['symbol'], t['weight']) for t in targets] == [('069500','45'),('305080','25'),('379800','30')]
     assert sum(Decimal(t['weight']) for t in targets) == 100
 
     class Provider(AccountProvider):
@@ -170,7 +190,7 @@ def test_demo_targets_and_separate_isa_comparison_route(tmp_path):
     assert result.status == 200, result.body
     body = json.loads(result.body)
     assert body['read_only'] and not body['simulation']
-    assert len(body['rows']) == len(targets) and Decimal(body['cash_after']) >= 0
+    assert len(body['rows']) == 3 and Decimal(body['cash_after']) >= 0
     assert app.latest is None and app.executions == {}
     assert app.handle('POST','/api/isa/execute',headers,b'{}').status == 404
     assert app.handle('POST','/api/isa/compare',{'Host':'localhost'},b'{}').status == 403

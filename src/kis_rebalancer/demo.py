@@ -161,6 +161,11 @@ class DemoDomesticBroker:
     def quote(self, symbol: str, exchange: str | None = None) -> tuple[Decimal, str]:
         return self.book.quote(symbol, exchange)
 
+    def best_quote(self, symbol: str, exchange: str | None = None) -> dict:
+        # The demo has one synthetic price, so both sides of the book sit at it.
+        price = str(int(self.quote(symbol)[0]))
+        return {"bid": price, "bid_qty": "1000", "ask": price, "ask_qty": "1000"}
+
     def market(self):
         # Synthetic prices are available at any time.
         return None

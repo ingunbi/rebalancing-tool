@@ -286,6 +286,18 @@ class KISOverseasBroker:
         return ChangeTarget(order.order_no, order.symbol, order.side.value, order.remaining_qty,
                             order.price, order.date, order.exchange)
 
+    def best_quote(self, symbol: str, exchange: str) -> dict:
+        # 공식 예제 overseas_stock/inquire_asking_price: 1호가는 output2에 있습니다.
+        data, _ = self.client.request(
+            "GET", "/uapi/overseas-price/v1/quotations/inquire-asking-price", "HHDFS76200100",
+            params={"AUTH": "", "EXCD": QUOTE_CODE[_NORMALIZE[exchange.upper()]], "SYMB": symbol},
+        )
+        out = data.get("output2") or {}
+        if isinstance(out, list):
+            out = out[0] if out else {}
+        return {"bid": out.get("pbid1"), "bid_qty": out.get("vbid1"),
+                "ask": out.get("pask1"), "ask_qty": out.get("vask1")}
+
     def change_order(self, order: ChangeTarget, price: Decimal | None) -> str:
         data, _ = self.client.request(
             'POST', '/uapi/overseas-stock/v1/trading/order-rvsecncl', 'TTTT1004U' if self.is_real else 'VTTT1004U',

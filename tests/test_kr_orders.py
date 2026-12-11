@@ -429,3 +429,69 @@ def test_open_orders_route_lists_partial_fills_without_ordering(rig, tmp_path):
         'qty': '5', 'filled_qty': '3', 'remaining_qty': '2', 'price': '55000',
         'date': '2026-12-01', 'time': '100100', 'name': '005930'}]
     assert [call[0] for call in client.calls] == ['GET']
+
+
+def test_best_price_mode_sells_at_bid_and_buys_at_ask_quoted_after_the_sale(rig):
+    service, provider, broker, _ = rig
+    provider.balance['holdings'] = [{'symbol': '005930', 'qty': '2'}]
+    draft = {**DRAFT, 'price_mode': 'best', 'targets': DRAFT['targets'] + [{'symbol': '005930', 'weight': '0'}]}
+    asks = {'411060': '10050'}
+    broker.best_quote = lambda symbol: {'bid': '9950', 'ask': asks.get(symbol, '10010')}
+    plan = service.prepare('isa', draft)
+    assert plan['price_mode'] == 'best'
+    assert [(r['side'], r['limit_price']) for r in plan['rows']] == [('sell', '9950'), ('buy', '10050')]
+    submitted = []
+    broker.capacity = lambda row: Decimal('200000')
+    broker.submit = lambda row: submitted.append((row['side'], row['limit_price'])) or str(len(submitted))
+    service.execute('isa', {'plan_id': plan['id'], 'batch': True, 'confirm': 'ISA 전체 주문'})
+    assert submitted == [('sell', '9950')]
+    asks['411060'] = '10100'  # the ask moved while the sale was filling
+    broker.sales_filled = lambda *args: True
+    service.process_deferred()
+    assert submitted[1] == ('buy', '10100')
+
+
+def test_unknown_price_mode_and_missing_quote_stop_before_ordering(rig):
+    service, provider, broker, _ = rig
+    with pytest.raises(ConfigError, match='가격 방식'):
+        service.prepare('isa', {**DRAFT, 'price_mode': 'market'})
+    broker.best_quote = lambda symbol: {'bid': '0', 'ask': None}
+    with pytest.raises(ConfigError, match='상대 1호가'):
+        service.prepare('isa', {**DRAFT, 'price_mode': 'best'})
+    assert 'submit' not in broker.calls and not service.plans
+
+
+def test_execution_records_show_todays_fills_including_amended_sales(tmp_path):
+    today = datetime.now(KST).date().isoformat()
+    app = web.WebApp(targets_path=tmp_path / 'absent.yaml', broker_factory=lambda _: None, token='t',
+                     account_provider=Provider(), allowed_hosts={'localhost'})
+    entries = [
+        {'date': today, 'side': 'sell', 'symbol': '305080', 'order_no': '0011', 'filled_qty': '1'},
+        {'date': today, 'side': 'sell', 'symbol': '305080', 'order_no': '0099', 'filled_qty': '3'},
+        {'date': today, 'side': 'buy', 'symbol': '379800', 'order_no': '0022', 'filled_qty': '15'},
+        {'date': '2000-01-01', 'side': 'buy', 'symbol': '069500', 'order_no': '0033', 'filled_qty': '7'},
+    ]
+    app.execution_history = lambda kind: {'status': 'ok', 'entries': entries}
+    at = f'{today}T10:00:00+09:00'
+    result = {'execution': {
+        'records': [{'side': 'sell', 'symbol': '305080', 'qty': 4, 'order_no': '0011', 'at': at},
+                    {'side': 'buy', 'symbol': '379800', 'qty': 40, 'order_no': '0022', 'at': at},
+                    {'side': 'buy', 'symbol': '069500', 'qty': 7, 'order_no': '0033', 'at': at}],
+        'deferred': {'sales': [{'symbol': '305080', 'qty': 4, 'order_no': '0011', 'amended_order_nos': ['0099']}]}}}
+    execution = app._with_execution_fills('domestic', result)['execution']
+    assert [r['filled_qty'] for r in execution['records']] == [4, 15, 0]
+    assert execution['fills_status'] == 'ok'
+    app.execution_history = lambda kind: {'status': 'error', 'entries': entries}
+    result['execution'].pop('fills_status')
+    for record in result['execution']['records']:
+        record.pop('filled_qty')
+    execution = app._with_execution_fills('domestic', result)['execution']
+    assert execution['fills_status'] == 'unavailable' and 'filled_qty' not in execution['records'][0]
+
+
+def test_older_execution_does_not_query_fills(tmp_path):
+    app = web.WebApp(targets_path=tmp_path / 'absent.yaml', broker_factory=lambda _: None, token='t',
+                     account_provider=Provider(), allowed_hosts={'localhost'})
+    app.execution_history = lambda kind: pytest.fail('should not query fills')
+    result = {'execution': {'records': [{'side': 'buy', 'symbol': 'X', 'qty': 1, 'order_no': '1', 'at': '2000-01-01T10:00:00+09:00'}]}}
+    assert app._with_execution_fills('domestic', result) == result

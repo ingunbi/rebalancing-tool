@@ -98,7 +98,8 @@ async function app(krFixtures = null) {
   const responses = [];
   const fetch = async (path, options) => {
     calls.push({path, method:options.method, body:options.body});
-    if (/\/api\/execute(?:\/|$)/.test(path)) throw new Error('Unexpected trading request');
+    const readOnlyFixture = options.method === 'GET' && krFixtures && Object.hasOwn(krFixtures, path);
+    if (/\/api\/execute(?:\/|$)/.test(path) && !readOnlyFixture) throw new Error('Unexpected trading request');
     let status = 200, body;
     if (krFixtures && Object.hasOwn(krFixtures, path)) {
       body = krFixtures[path];
@@ -130,10 +131,10 @@ async function app(krFixtures = null) {
     },
     Node:Element, Option:class extends Element { constructor(text,value) { super('option'); this.textContent=text; this.value=value; } },
     location:{hash:'#domestic'}, window:{addEventListener(){}},
-    fetch, setInterval:() => 0, setTimeout, clearTimeout, AbortController, structuredClone, console,
+    fetch, setInterval:() => 0, setTimeout:(fn, ms) => { const timer = setTimeout(fn, ms); timer.unref(); return timer; }, clearTimeout, AbortController, structuredClone, console,
   });
   const source = fs.readFileSync('src/kis_rebalancer/static/app.js', 'utf8');
-  vm.runInContext(source + '\n;globalThis.subject = {state, finished, loadPlan, restoreExecution, renderAutoBuyProgress, updateEditor, updateActionBar, setEditorPreferences, confirmReady, openConfirm, loadAccount, setViewFromHash};', context);
+  vm.runInContext(source + '\n;globalThis.subject = {state, refreshUsFills, finished, loadPlan, restoreExecution, renderAutoBuyProgress, updateEditor, updateActionBar, setEditorPreferences, confirmReady, openConfirm, loadAccount, setViewFromHash};', context);
   // Settle the initial read-only account page before testing the US editor.
   await new Promise(resolve => setImmediate(resolve));
   const subject = context.subject;
@@ -186,7 +187,7 @@ test('domestic confirmation and completed order show the quantities excluded fro
   const excluded = [{symbol:'069500', name:'Example ETF', qty:4}];
   const row = {symbol:'069500', name:'Example ETF', side:'buy', qty:2, limit_price:'10000'};
   const account = {kind:'domestic', env:'real', account:'masked', configured:true};
-  const {krOrderUI, element} = await app({
+  const {krOrderUI, element, calls} = await app({
     '/api/domestic/orders': {records:[], deferred:[], execution:{...account, records:[], excluded_buys:excluded,
       deferred:{state:'partial', message:'매수 종료', sales:[]}, message:'일부 매수 종료'}},
     '/api/domestic/orders/open': {orders:[]},
@@ -197,10 +198,56 @@ test('domestic confirmation and completed order show the quantities excluded fro
   await new Promise(resolve => setImmediate(resolve));
   assert.match(element('kr-exec-summary').textContent, /매수 제외 Example ETF 4주/);
   krOrderUI.ready(account, {}, {rows:[{trade_qty:2}], buys:20000, sells:0});
+  element('kr-order-price-mode').value = 'best';
   await element('kr-order-prepare').onclick();
+  assert.equal(JSON.parse(calls.filter(call => call.path.endsWith('/orders/prepare')).at(-1).body).price_mode, 'best');
   assert.equal(element('kr-order-dialog').open, true);
   assert.match(element('kr-confirm-cash').textContent, /25,000원.*한투 주문가능금액/);
   assert.match(element('kr-order-review-excluded').textContent, /매수 제외 Example ETF 4주/);
+});
+
+test('US execution tracks buy fills until every buy is filled', async () => {
+  const {subject, element, calls} = await app({
+    '/api/execute/us-run/fills': {status:'ok', fills:{B1:3, B2:0}},
+  });
+  const p = subject.state.plan;
+  subject.restoreExecution({plan:p, env:p.env, account:p.account, exec_id:'us-run', state:'done', log_path:'fake.json',
+    results:[{symbol:'AAA', side:'sell', qty:2, ok:true, order_no:'S1', limit_price:100},
+             {symbol:'BBB', side:'buy', qty:3, ok:true, order_no:'B1', limit_price:100},
+             {symbol:'CCC', side:'buy', qty:5, ok:true, order_no:'B2', limit_price:100}]});
+  await subject.refreshUsFills();
+  assert.equal(calls.filter(call => call.path === '/api/execute/us-run/fills').length, 1);
+  const step = element('.stepper [data-step="buy-fill"]');
+  assert.equal(step.dataset.state, 'active');
+  assert.match(step.querySelector('.step-detail').textContent, /2건 중 1건 전량 체결/);
+  const text = node => node instanceof Element ? node.textContent + node.children.map(text).join('') : String(node ?? '');
+  const rows = element('exec-results').tBodies[0].children.map(text);
+  assert.match(rows[1], /체결/);
+  assert.match(rows[2], /접수 · 미체결/);
+  assert.doesNotMatch(rows[0], /미체결/);
+});
+
+test('execution panel shows buy fills after the sale step', async () => {
+  const account = {kind:'domestic', env:'real', account:'masked', configured:true};
+  const rec = (side, symbol, qty, filled) => ({side, symbol, name:symbol, qty, limit_price:'1000', state:'accepted', order_no:'1', filled_qty:filled});
+  const records = [rec('sell','305080',3,3), rec('buy','379800',12,12), rec('buy','069500',8,5)];
+  const {krOrderUI, element} = await app({
+    '/api/domestic/orders': {records:[], deferred:[], execution:{...account, records, fills_status:'ok', unsubmitted:[],
+      excluded_buys:[{symbol:'069500', name:'069500', qty:1}],
+      deferred:{state:'partial', message:'매수 2건 접수 · 주문가능금액에 맞춰 매수 종료', sales:[{symbol:'305080'}], sales_filled:true},
+      message:'접수 3건'}},
+    '/api/domestic/orders/open': {orders:[]},
+  });
+  krOrderUI.connect(account);
+  await new Promise(resolve => setImmediate(resolve));
+  const step = name => element('kr-order-panel').querySelector(`[data-step="${name}"]`);
+  assert.equal(step('buy').dataset.state, 'done');
+  assert.equal(step('buy-fill').dataset.state, 'active');
+  assert.match(step('buy-fill').querySelector('.step-detail').textContent, /2건 중 1건 전량 체결/);
+  const text = node => node instanceof Element ? node.textContent + node.children.map(text).join('') : String(node ?? '');
+  const rows = element('kr-exec-results').tBodies[0].children.map(text);
+  assert.match(rows[1], /체결/);
+  assert.match(rows[2], /일부 체결 5\/8주/);
 });
 
 test('pension open-order dialog confirms and submits only the displayed remainder', async () => {
@@ -210,6 +257,8 @@ test('pension open-order dialog confirms and submits only the displayed remainde
   const {krOrderUI, element, location, calls} = await app({
     [base]: {records:[], deferred:[]},
     [base + '/open']: {orders:[row], management_enabled:true},
+    [base + '/change/quote']: {bid:{price:'9995', qty:'40'}, ask:{price:'10010', qty:'500'},
+      price:'10010', qty_at_price:'500', side:'buy', market_order:true},
     [base + '/change/prepare']: {ticket_id:'fake-ticket'},
     [base + '/change/execute']: {state:'accepted', message:'37주 가격 정정 접수'},
   });
@@ -225,15 +274,36 @@ test('pension open-order dialog confirms and submits only the displayed remainde
   assert.equal(element('order-change-dialog').open, true);
   assert.match(element('order-change-details').textContent, /미체결 37주/);
   assert.equal(element('order-change-submit').disabled, true);
-  assert.equal(calls.filter(call => call.path.includes('/change/')).length, 0);
-  element('order-change-price').value = '10100';
+  await new Promise(resolve => setImmediate(resolve));
+  // Opening only reads the order book; nothing is prepared or sent.
+  assert.deepEqual(calls.filter(call => call.path.includes('/change/')).map(call => call.path), [base + '/change/quote']);
+  assert.match(element('order-change-book').textContent, /매수 1호가 9,995원 \(40주\).*매도 1호가 10,010원 \(500주\)/);
+  assert.equal(element('order-change-best').disabled, false);
+  element('order-change-best').onclick();
+  assert.equal(element('order-change-price').value, '10010');
+  assert.match(element('order-change-estimate').textContent, /바로 체결/);
+  element('order-change-price').value = '10005';
   element('order-change-price').oninput();
   await element('order-change-submit').onclick();
-  const [prepared, submitted] = calls.filter(call => call.path.includes('/change/'));
+  const [, prepared, submitted] = calls.filter(call => call.path.includes('/change/'));
+  assert.equal(JSON.parse(prepared.body).action, 'amend');
   assert.equal(JSON.parse(prepared.body).remaining_qty, '37');
-  assert.equal(JSON.parse(prepared.body).price, '10100');
+  assert.equal(JSON.parse(prepared.body).price, '10005');
   assert.deepEqual(JSON.parse(submitted.body), {ticket_id:'fake-ticket', confirm:true});
   assert.match(element('order-change-status').textContent, /37주 가격 정정 접수/);
+
+  // Market amend: no price is sent and the price field is locked.
+  amend.events.click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(element('order-change-market').hidden, false);
+  element('order-change-market').onclick();
+  assert.equal(element('order-change-price').disabled, true);
+  assert.equal(element('order-change-market').attributes['aria-pressed'], 'true');
+  assert.match(element('order-change-submit').textContent, /시장가 정정 접수/);
+  await element('order-change-submit').onclick();
+  const market = calls.filter(call => call.path === base + '/change/prepare').at(-1);
+  assert.equal(JSON.parse(market.body).action, 'market');
+  assert.equal('price' in JSON.parse(market.body), false);
 });
 
 test('pension registration submits the credentials and reloads the connected balance', async () => {

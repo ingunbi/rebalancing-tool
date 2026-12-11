@@ -1,9 +1,8 @@
 """원화 IRP·ISA 비교 전용 계산. 주문 객체·주문 ID를 생성하지 않습니다."""
-from decimal import Decimal, InvalidOperation, ROUND_FLOOR
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import re
 from .config import ConfigError
 from .domestic import settlement_cash
-from .rebalance import affordable_buys
 
 
 def number(value, label, maximum=Decimal('1000000000000')):
@@ -52,18 +51,37 @@ def buy_limit_from(data):
     return limit
 
 
-def _sequential_buys(requests, budget, fee):
-    remaining = budget
-    quantities = {}
-    for symbol, (requested, price) in requests.items():
-        unit_cost = price * (1+fee)
-        quantities[symbol] = min(requested, int(remaining // unit_cost))
-        remaining -= quantities[symbol] * unit_cost
-    return quantities, budget - remaining
+def fit_buys(rows, requested, budget, fee, total):
+    """매수 비용이 예산을 넘으면 미국주식과 같은 기준으로 수량을 고릅니다.
+
+    비례 축소로 예산 안에 들어온 뒤, 목표 금액과의 오차 제곱합을 가장 많이 줄이는 종목부터
+    한 주씩 다시 채웁니다. 큰 금액에서도 반복 횟수는 종목 수 정도로 작습니다.
+    """
+    unit = {r['symbol']: r['price'] * (1+fee) for r in rows}
+    cost = sum(requested[s] * unit[s] for s in requested)
+    if cost <= budget:
+        return dict(requested)
+    budget = max(Decimal(0), budget)
+    qty = {s: int(requested[s] * budget / cost) for s in requested}
+    remaining = budget - sum(qty[s] * unit[s] for s in qty)
+    by_symbol = {r['symbol']: r for r in rows}
+
+    def gain(symbol):
+        r = by_symbol[symbol]
+        gap = total * r['weight'] / 100 - (r['qty'] + qty[symbol]) * r['price']
+        return r['price'] * (2*gap - r['price'])
+
+    while True:
+        options = [s for s in qty if qty[s] < requested[s] and unit[s] <= remaining]
+        if not options:
+            return qty
+        best = max(options, key=gain)
+        qty[best] += 1
+        remaining -= unit[best]
 
 
 def compare(snapshot, targets, mode, cash, fee, quotes, *, preview=False, buying_power=None,
-            buy_limit=None, current_only=False):
+            buy_limit=None):
     if not snapshot.get('configured'):
         raise ConfigError('계좌를 먼저 연결하세요.')
     positions = {p['symbol']: p for p in snapshot['holdings']}
@@ -98,78 +116,38 @@ def compare(snapshot, targets, mode, cash, fee, quotes, *, preview=False, buying
     if total <= 0:
         raise ConfigError('계좌가 비어 있습니다. 가정 금액으로 비교를 선택하고 입금 예정 금액을 입력하세요.')
     for r in rows:
-        r['target_qty'] = int((total * r['weight'] / 100 / r['price']).to_integral_value(rounding=ROUND_FLOOR))
+        # 미국주식과 같이 가장 가까운 정수 주로 맞춥니다. 내림하면 매도는 늘고 매수는 줄어 매도대금이 남습니다.
+        r['target_qty'] = int((total * r['weight'] / 100 / r['price']).to_integral_value(rounding=ROUND_HALF_UP))
         r['trade_qty'] = r['target_qty'] - r['qty']
     sells = sum(-r['trade_qty'] * r['price'] for r in rows if r['trade_qty'] < 0)
     budget = cash + sells * (1-fee)
-    cost = sum(r['trade_qty'] * r['price'] * (1+fee) for r in rows if r['trade_qty'] > 0)
-    adjusted = cost > budget
     capacities = buying_power or {}
     actual_cash = min((amount for amount, _ in capacities.values()), default=None)
-    after_sale = {}
-    if preview or buy_limit is not None or current_only or sale_proceeds_only:
-        buys = [r for r in rows if r['trade_qty'] > 0]
-        if current_only:
-            buys.sort(key=lambda r: r['weight'] * total / 100 - r['qty'] * r['price'], reverse=True)
+    live = preview or buy_limit is not None or sale_proceeds_only
+    if live:
+        # 매도대금(비용 차감)은 매수 예산에 넣고, 한투 주문가능금액은 보유 현금 쪽만 제한합니다.
         if actual_cash is not None:
             available = min(cash, max(Decimal(0), actual_cash - (settled_cash - cash)))
-            budget = available if current_only else available + sells * (1-fee)
-        elif current_only:
-            budget = Decimal(0)
+            budget = available + sells * (1-fee)
         if buy_limit is not None:
             budget = min(budget, buy_limit)
-        if current_only and sells and buys:
-            proceeds = sells * (1-fee)
-            projected_budget = budget + proceeds
-            if buy_limit is not None:
-                projected_budget = min(projected_budget, buy_limit)
-            projected, buy_cost = _sequential_buys(
-                {r['symbol']: (r['trade_qty'], r['price']) for r in buys}, projected_budget, fee)
-            sequence = 0
-            for row in buys:
-                row['buy_after_sale_qty'] = projected[row['symbol']]
-                if row['buy_after_sale_qty']:
-                    sequence += 1
-                    row['after_sale_buy_rank'] = sequence
-            after_sale = {
-                'net_sells': str(proceeds), 'buy_budget': str(projected_budget),
-                'buy_cost': str(buy_cost),
-            }
-        requests = {}
-        for row in buys:
-            symbol, qty = row['symbol'], row['trade_qty']
-            if current_only or (capacities and not sells):
-                qty = min(qty, capacities.get(symbol, (0, 0))[1])
-            requests[symbol] = qty, row['price']
-        quantities = _sequential_buys(requests, budget, fee)[0] if current_only else affordable_buys(requests, budget, fee)
-        buy_rank = 0
-        for r in buys:
-            r['excluded_buy_qty'] = r['trade_qty'] - quantities[r['symbol']]
-            r['trade_qty'] = quantities[r['symbol']]
-            if current_only:
-                r['buy_now_qty'] = r['trade_qty'] if r['symbol'] in capacities else None
-                if r['buy_now_qty']:
-                    buy_rank += 1
-                    r['buy_now_rank'] = buy_rank
-        adjusted = any(r['excluded_buy_qty'] for r in buys)
-    elif adjusted:
-        # 비례 축소 후 잔여 예산 배분. 큰 금액에서도 주당 반복하지 않습니다.
-        buys = [r for r in rows if r['trade_qty'] > 0]
-        for r in buys:
-            r['trade_qty'] = int((r['trade_qty'] * budget / cost).to_integral_value(rounding=ROUND_FLOOR))
-        remaining = budget - sum(r['trade_qty'] * r['price'] * (1+fee) for r in buys)
-        for r in sorted(buys, key=lambda r: r['weight']*total/100-(r['qty']+r['trade_qty'])*r['price'], reverse=True):
-            unit = r['price']*(1+fee)
-            if remaining >= unit and r['qty']+r['trade_qty'] < r['target_qty']:
-                r['trade_qty'] += 1
-                remaining -= unit
+    buys = [r for r in rows if r['trade_qty'] > 0]
+    requested = {}
+    for row in buys:
+        qty = row['trade_qty']
+        if live and capacities and not sells:
+            qty = min(qty, capacities.get(row['symbol'], (0, 0))[1])
+        requested[row['symbol']] = qty
+    quantities = fit_buys(buys, requested, budget, fee, total)
+    for r in buys:
+        r['excluded_buy_qty'] = r['trade_qty'] - quantities[r['symbol']]
+        r['trade_qty'] = quantities[r['symbol']]
+    adjusted = any(r['excluded_buy_qty'] for r in buys)
     buys = sum(r['trade_qty'] * r['price'] for r in rows if r['trade_qty'] > 0)
     fees = (buys+sells)*fee
     after_cash = cash+sells-buys-fees
     after_total = total-fees
     for r in rows:
-        if current_only:
-            r.setdefault('buy_now_qty', 0)
         r['current_pct'] = r['qty']*r['price']/total*100
         r['after_qty'] = r['qty']+r['trade_qty']
         r['after_pct'] = r['after_qty']*r['price']/after_total*100 if after_total else Decimal(0)
@@ -180,11 +158,8 @@ def compare(snapshot, targets, mode, cash, fee, quotes, *, preview=False, buying
             'rows': [serialize(r) for r in rows], 'adjusted': adjusted,
             'buy_limit': str(buy_limit) if buy_limit is not None else None,
             'sale_proceeds_only': sale_proceeds_only,
-            **({'after_sale': after_sale} if after_sale else {}),
             **({'buy_budget': str(budget), 'buy_budget_live': bool(buying_power)}
-               if preview or buy_limit is not None or current_only or sale_proceeds_only else {}),
-            **({'buy_budget_current_only': True, 'orderable_cash': str(actual_cash) if actual_cash is not None else None}
-               if current_only else {}),
+               if preview or buy_limit is not None or sale_proceeds_only else {}),
             **serialize({'total': total, 'cash': cash, 'buys': buys, 'sells': sells, 'fees': fees,
                          'cash_after': after_cash, 'cash_target_pct': 100-sum(r['weight'] for r in rows),
                          'cash_current_pct': cash/total*100,

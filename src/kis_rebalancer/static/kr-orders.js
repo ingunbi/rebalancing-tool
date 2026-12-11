@@ -98,7 +98,7 @@
     syncAction();
     el('kr-order-message').textContent = '잔고·현재가·미체결 주문을 확인하는 중…';
     try {
-      const result = await api('POST', `/api/${requested.kind}/orders/prepare`, draft);
+      const result = await api('POST', `/api/${requested.kind}/orders/prepare`, {...draft, price_mode: el('kr-order-price-mode').value});
       if (account !== requested || revision !== version) return;
       plan = result;
       showConfirmation(requested.kind);
@@ -121,7 +121,9 @@
     el('kr-confirm-env').textContent = ENV[plan.env].banner(plan.account);
     el('kr-confirm-market').hidden = plan.env === 'demo';
     el('kr-confirm-market').textContent = '주문 가능 시간은 KRX 거래일 09:00~15:20(한국시간)입니다.';
-    el('kr-order-review').textContent = grouped.filter(Boolean).join(' · ') + ' (지정가 기준, 수수료 제외)';
+    const best = plan.price_mode === 'best';
+    el('kr-order-review').textContent = grouped.filter(Boolean).join(' · ') +
+      (best ? ' (상대 1호가 지정가 기준, 수수료 제외)' : ' (현재가 지정가 기준, 수수료 제외)');
     const sells = plan.rows.some(row => row.side === 'sell');
     const basis = plan.env === 'demo' ? '모의 주문가능금액' : plan.buy_budget_live ? '한투 주문가능금액' : '비교에 사용한 현금';
     el('kr-confirm-cash').textContent = plan.sale_proceeds_only ? `예상 매수 예산 ${won(plan.buy_budget)} · 매도대금만 사용`
@@ -133,7 +135,8 @@
     el('kr-order-review-list').replaceChildren(...plan.rows.map(row => h('tr', {}, ...orderCells(row,
       h('td', { class: 'num', 'data-label': '금액' }, won(Number(row.limit_price) * row.qty))))));
     const buyingPower = plan.env === 'demo' ? '모의 주문가능금액' : '실제 주문가능금액';
-    el('kr-order-review-guide').textContent = `표시된 수량을 상한으로 ${sells ? '매도가 전량 체결된 뒤 ' : ''}${buyingPower}에 맞춰 한 번 주문합니다. 이후 자금이 들어와도 제외된 수량은 자동 주문되지 않습니다.`;
+    el('kr-order-review-guide').textContent = `표시된 수량을 상한으로 ${sells ? '매도가 전량 체결된 뒤 ' : ''}${buyingPower}에 맞춰 한 번 주문합니다. 이후 자금이 들어와도 제외된 수량은 자동 주문되지 않습니다.` +
+      (best && sells && plan.rows.some(row => row.side === 'buy') ? ' 매수 가격은 매도 체결 후 그때의 매도 1호가로 다시 정합니다.' : '');
     el('kr-order-confirm-label').textContent = `진행하려면 ‘${confirmation(kind)}’ 문구를 입력하세요.`;
     el('kr-order-confirm').value = '';
     el('kr-order-dialog-error').textContent = '';
@@ -187,6 +190,15 @@
     unknown: '확인 필요', externally_checked: '한투 앱 확인',
   };
 
+  function resultTag(row) {
+    if (row.state === 'accepted' && row.filled_qty != null) {
+      const filled = Number(row.filled_qty);
+      const label = filled >= row.qty ? (row.filled ? '모의 체결' : '체결') : filled > 0 ? `일부 체결 ${filled}/${row.qty}주` : '접수 · 미체결';
+      return h('span', { class: `tag ${filled >= row.qty ? 'ok' : 'pending'}` }, label);
+    }
+    return h('span', { class: `tag ${row.state === 'accepted' ? 'ok' : 'fail'}` }, statusLabels[row.state] || '확인 필요');
+  }
+
   function renderExecution(execution, kind) {
     const panel = el('kr-order-panel');
     panel.hidden = !execution;
@@ -215,11 +227,23 @@
       if (demoBuys && filled < buys.length) {
         setStep('buy', 'active', `모의 매수 체결 대기 · ${filled}/${buys.length}건 체결`);
       } else {
-        const buyStatus = job?.state === 'partial' || (buys.length && accepted(buys) !== buys.length) ? 'warn' : buys.length ? 'done' : 'skip';
+        // 주문가능금액에 맞춰 일부 수량을 뺀 것은 실패가 아닙니다. 거절·확인 필요만 경고로 표시합니다.
+        const buyStatus = buys.length && accepted(buys) !== buys.length ? 'warn'
+          : buys.length ? 'done' : job?.state === 'partial' ? 'warn' : 'skip';
         const detail = demoBuys ? `모의 매수 ${filled}건 체결` : job?.message ||
           (buys.length ? `${buys.length}건 중 ${accepted(buys)}건 접수` : '매수 접수 기록 없음');
         setStep('buy', buyStatus, detail);
       }
+    }
+    const fillable = buys.filter(row => row.state === 'accepted');
+    if (!fillable.length) {
+      setStep('buy-fill', waiting ? 'todo' : 'skip', waiting ? '매수 접수 후 체결을 확인합니다.' : '체결을 확인할 매수 없음');
+    } else if (execution.fills_status !== 'ok') {
+      setStep('buy-fill', 'skip', '체결 내역은 거래 이력에서 확인하세요.');
+    } else {
+      const done = fillable.filter(row => row.filled_qty >= row.qty).length;
+      setStep('buy-fill', done === fillable.length ? 'done' : 'active',
+        done === fillable.length ? '매수 전량 체결 확인' : `${fillable.length}건 중 ${done}건 전량 체결 · 체결 대기 중`);
     }
     el('kr-exec-env').textContent = ENV[execution.env].banner(execution.account);
     const summary = el('kr-exec-summary');
@@ -228,8 +252,7 @@
     const results = el('kr-exec-results');
     results.hidden = !records.length;
     results.tBodies[0].replaceChildren(...records.map(row => h('tr', {}, ...orderCells(row,
-      h('td', { 'data-label': '결과' }, h('span', { class: `tag ${row.state === 'accepted' ? 'ok' : 'fail'}` },
-        row.filled ? '모의 체결' : statusLabels[row.state] || '확인 필요'))),
+      h('td', { 'data-label': '결과' }, resultTag(row))),
       h('td', { class: 'result-message', 'data-label': '주문번호 / 메시지' }, row.order_no || row.message))));
     const choices = el('kr-order-deferred');
     choices.replaceChildren();
@@ -340,6 +363,9 @@
   }
 
   window.krOrderUI = { connect, invalidate, ready, refreshOpenOrders };
+  const priceMode = el('kr-order-price-mode');
+  try { if (['current', 'best'].includes(localStorage.getItem('kr-order-price-mode'))) priceMode.value = localStorage.getItem('kr-order-price-mode'); } catch {}
+  priceMode.onchange = () => { try { localStorage.setItem('kr-order-price-mode', priceMode.value); } catch {} };
   el('kr-order-prepare').onclick = prepare;
   el('kr-open-orders-refresh').onclick = refreshOpenOrders;
   el('kr-order-cancel').onclick = () => el('kr-order-dialog').close();
