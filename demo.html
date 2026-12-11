@@ -8,17 +8,17 @@
   <meta name="color-scheme" content="light">
   <title>Balance · 공개 데모</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="./base.css">
-  <link rel="stylesheet" href="./app.css">
-  <script src="./isa-targets.js" defer></script>
-  <script src="./shared-settings.js" defer></script>
-  <script src="./nav-order.js" defer></script>
-  <script src="./irp.js" defer></script>
-  <script src="./kr-orders.js" defer></script>
-  <script src="./app.js" defer></script>
-  <script src="./account-performance.js" defer></script>
+  <link rel="stylesheet" href="./base.css?v=55e0f2e53178">
+  <link rel="stylesheet" href="./app.css?v=abb68c63c99d">
+  <script src="./isa-targets.js?v=2a2703cac150" defer></script>
+  <script src="./shared-settings.js?v=36b4ca1df791" defer></script>
+  <script src="./nav-order.js?v=e062343e713b" defer></script>
+  <script src="./irp.js?v=a88ec67c2119" defer></script>
+  <script src="./kr-orders.js?v=c198e75d71d8" defer></script>
+  <script src="./app.js?v=0c7ead23c181" defer></script>
+  <script src="./account-performance.js?v=9e4daceb6bb1" defer></script>
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; worker-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
-  <script src="./browser-demo.js?v=433cad6d8c4c"></script>
+  <script src="./browser-demo.js?v=073835d39781"></script>
 </head>
 <body data-view="home">
   <a class="skip-link" href="#main-content">본문으로 바로 가기</a>
@@ -59,6 +59,7 @@
       <div style="display:flex; flex-wrap:wrap; gap:8px">
         <a id="browser-demo-setup-link" class="btn small" href="?setup=1#us">최초 계좌 연결 체험</a>
         <a id="browser-demo-reconnect-link" class="btn small" href="?reconnect=1#us">API 키 재연결 체험</a>
+        <button id="browser-demo-invalidate-key" class="btn small" type="button" hidden>기존 가상 키 무효화</button>
       </div>
       <noscript>이 데모를 실행하려면 JavaScript를 켜 주세요.</noscript>
     </div>
@@ -739,10 +740,11 @@
     </section>
   </main>
 
-  <dialog id="reconnect-dialog" aria-labelledby="reconnect-title" aria-describedby="reconnect-account">
+  <dialog id="reconnect-dialog" aria-labelledby="reconnect-title" aria-describedby="reconnect-account reconnect-trigger-message">
     <form id="account-reconnect" class="modal" method="dialog" autocomplete="off">
       <h2 id="reconnect-title">API 키 다시 연결</h2>
       <p id="reconnect-account" class="confirm-summary"></p>
+      <p id="reconnect-trigger-message" class="callout danger" hidden></p>
       <p id="reconnect-shared" class="callout info" hidden></p>
       <label class="editor-field" for="reconnect-key"><span>새 App Key</span>
         <input id="reconnect-key" class="input" type="password" maxlength="512" autocomplete="new-password" spellcheck="false" required>

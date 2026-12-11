@@ -280,14 +280,23 @@
       if(save){await window.sharedSettings.save(savedKey,data);saved=true;}
       const response=await fetch(`/api/${kind}/compare`,{method:'POST',headers:{'Content-Type':'application/json','X-Rebalancer-Token':document.querySelector('meta[name="rebalancer-token"]').content},body:JSON.stringify(draft)});
       const result=await response.json();
-      if(!response.ok)throw new Error(result.error || '비교하지 못했습니다.');
+      if (!response.ok) {
+        const error = new Error(result.error || '비교하지 못했습니다.');
+        error.code = result.code;
+        throw error;
+      }
       if(requested!==revision)return;
       if (draft.no_sell && (result.no_sell !== true || result.rows.some(row => row.trade_qty < 0))) {
         throw new Error('매수 전용 비교 결과가 올바르지 않습니다.');
       }
       render(result,draft);
       if(saved)el('irp-message').textContent+=' 설정을 서버에 저장했습니다.';
-    } catch(e) { if(requested===revision) el('irp-message').textContent=(saved?'설정은 서버에 저장했습니다. 비교 실패: ':'')+e.message; }
+    } catch (e) {
+      if (requested === revision) {
+        el('irp-message').textContent = (saved ? '설정은 서버에 저장했습니다. 비교 실패: ' : '') + e.message;
+        window.requestReconnectAfterBalanceFailure?.(kind, e);
+      }
+    }
     finally {if(request===requestId){loading=false;el('irp-fields').disabled=false;}}
   }
   document.querySelectorAll('#account-view [data-plan-section]').forEach(button=>button.addEventListener('click',()=>{
