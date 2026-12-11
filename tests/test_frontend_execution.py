@@ -27,6 +27,7 @@ class Element {
     this.style = {};
     this.attributes = {};
     this.value = '';
+    this.selectionStart = 0;
     this.hidden = false;
     this.disabled = false;
     this.checked = false;
@@ -66,6 +67,7 @@ class Element {
   get firstChild() { return this.children[0]; }
   scrollIntoView() {}
   focus() {}
+  setSelectionRange(start) { this.selectionStart = start; }
   showModal() { this.open = true; }
   close() { this.open = false; }
 }
@@ -415,16 +417,54 @@ test('both currency editors show the cash remainder and flag excess weights', as
   assert.equal(wonWeight.attributes.step, 'any');
   usWeight.value = wonWeight.value = '6.79';
   element('weight-inputs').events.input();
-  element('irp-form').events.input();
+  element('irp-form').events.input({target: wonWeight});
   assert.equal(element('target-cash-weight').textContent, '1.00%');
   assert.equal(element('irp-cash-weight').textContent, '1.00%');
 
   usWeight.value = wonWeight.value = '7.8';
   element('weight-inputs').events.input();
-  element('irp-form').events.input();
+  element('irp-form').events.input({target: wonWeight});
   assert.equal(element('target-cash-weight').textContent, '합계 확인 필요');
   assert.equal(element('irp-cash-weight').textContent, '합계 확인 필요');
   assert.equal(element('compare-preferences').disabled, true);
+});
+
+test('grouped dollar fields preserve decimal amounts and send ungrouped values', async () => {
+  const {subject, element, calls, responses} = await app();
+  subject.state.plan.account_cash = 250000;
+  subject.setEditorPreferences({
+    weights: {AAA:'100'},
+    cash_usage: {mode:'amount', value:'1500.25'},
+    buy_limit: '12345.50',
+  });
+  const cash = element('cash-value');
+  const limit = element('buy-limit');
+  assert.equal(cash.value, '1,500.25');
+  assert.equal(limit.value, '12,345.50');
+
+  cash.value = '100000.50';
+  cash.selectionStart = 6;
+  cash.events.input({target: cash});
+  assert.equal(cash.value, '100,000.50');
+  assert.equal(cash.selectionStart, 7);
+  responses.push({body:plan('new-plan')});
+  await subject.loadPlan();
+  const request = JSON.parse(calls.find(call => call.path === '/api/plan').body);
+  assert.deepEqual(request.cash_usage, {mode:'amount', value:'100000.50'});
+  assert.equal(request.buy_limit, '12345.50');
+
+  cash.value = '1.234,56';
+  cash.events.input({target: cash});
+  assert.equal(cash.value, '1.234,56');
+  assert.equal(element('compare-preferences').disabled, true);
+
+  element('cash-mode').value = 'percent';
+  element('cash-mode').events.change();
+  assert.equal(cash.type, 'number');
+  assert.equal(cash.value, '100');
+  element('cash-mode').value = 'amount';
+  element('cash-mode').events.change();
+  assert.equal(cash.type, 'text');
 });
 
 test('saved weights get a confirmation even if the following comparison fails', async () => {
