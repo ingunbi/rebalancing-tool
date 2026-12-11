@@ -433,7 +433,7 @@ test('first-connection demo opens all five forms with isolated sample accounts',
   expect(unexpectedRequests).toEqual([]);
 });
 
-test('first-connection demo gives accounts of the same type separate sidebar links and targets', async ({ page, baseURL }) => {
+test('first-connection demo lists accounts of the same type together with separate targets', async ({ page, baseURL }) => {
   const unexpectedRequests = await openDemo(page, baseURL, 'us');
   const ordinaryWeight = '47';
   const editor = page.locator('#preferences-form');
@@ -441,11 +441,12 @@ test('first-connection demo gives accounts of the same type separate sidebar lin
   const extraTargetWeight = editor.getByLabel('QQQ 목표 비중 (%)', { exact: true });
   const saveTargets = editor.getByRole('button', { name: '저장하고 다시 비교', exact: true });
   const editorMessage = editor.locator('#editor-message');
-  const navHome = page.locator('.nav-link[data-view="home"]');
-  const navFirst = page.locator('a.nav-link[data-view="us"]');
-  const additionalNav = page.getByRole('navigation', { name: '추가 계좌', exact: true });
-  const additionalLink = name => additionalNav.getByRole('link', { name: new RegExp(name) });
-  const activeLink = page.locator('.sidebar a[aria-current="page"]');
+  const sidebar = page.getByRole('complementary', { name: '주 메뉴', exact: true });
+  const nav = sidebar.getByRole('navigation', { name: '계좌 화면', exact: true });
+  const navHome = nav.locator('.nav-link[data-view="home"]');
+  const navFirst = nav.locator('.nav-link[data-view="us"]');
+  const otherUsLinks = nav.locator('.nav-link[data-account-kind="us"][data-account-id]');
+  const activeLink = nav.locator('a[aria-current="page"]');
   const addAccount = page.locator('#home-view').getByRole('button', { name: /계좌 추가$/ });
   const addDialog = page.getByRole('dialog', { name: '계좌 추가', exact: true });
   const form = page.locator('#us-connect');
@@ -498,14 +499,22 @@ test('first-connection demo gives accounts of the same type separate sidebar lin
   await expect(accountNumber).toHaveJSProperty('readOnly', true);
   const secondAccountId = new URL(page.url()).searchParams.get('account');
   expect(secondAccountId).toBeTruthy();
+  const navSecond = otherUsLinks.and(nav.locator(`[data-account-id="${secondAccountId}"]`));
   const firstUrl = new URL('/demo.html?setup=1#us', baseURL).href;
   const secondUrl = new URL(firstUrl);
   secondUrl.searchParams.set('account', secondAccountId);
   await connect(initialSecondName);
-  await expect(additionalNav).toBeVisible();
+  await expect(sidebar.getByRole('navigation')).toHaveCount(1);
+  await expect(sidebar.getByText('추가 계좌', { exact: true })).toHaveCount(0);
   await expect(navFirst).toContainText(firstName);
+  await expect(navSecond).toContainText(initialSecondName);
+  await expect(navSecond).toHaveAttribute('aria-current', 'page');
+  await expect(nav.locator('.nav-link[data-view="us"] + .nav-link')).toHaveAttribute('data-account-id', secondAccountId);
+  await expect(navSecond.locator('svg path')).toHaveAttribute('d', await navFirst.locator('svg path').getAttribute('d'));
+  await expect(navSecond.locator('small')).toHaveText(await navFirst.locator('small').innerText());
+  await expect(navFirst.locator('.nav-grip')).toBeVisible();
+  await expect(navSecond.locator('.nav-grip')).toBeVisible();
   await expect.poll(() => navFirst.evaluate(link => link.href)).toBe(firstUrl);
-  await expect(additionalLink(initialSecondName)).toHaveAttribute('aria-current', 'page');
   await expect(activeLink).toHaveCount(1);
   await expect(weight).toHaveValue(/^50(?:\.0+)?$/);
   await editor.locator('#us-advanced > summary').click();
@@ -528,13 +537,19 @@ test('first-connection demo gives accounts of the same type separate sidebar lin
   await expect(rename).toBeHidden();
   await expect(page.locator('#portfolio-name')).toContainText(secondName);
   await expect(navFirst).toContainText(firstName);
-  await expect(additionalLink(initialSecondName)).toHaveCount(0);
-  const navSecond = additionalLink(secondName);
+  await expect(navSecond).toContainText(secondName);
+  await expect(navSecond).not.toContainText(initialSecondName);
   await expect(navSecond).toHaveAttribute('aria-current', 'page');
+
+  const linkAfterDomestic = nav.locator('.nav-link[data-view="domestic"] + .nav-link');
+  await navSecond.locator('.nav-grip').press('ArrowDown');
+  await expect(linkAfterDomestic).toHaveAttribute('data-account-id', secondAccountId);
+  await expect(page.getByRole('status').filter({ hasText: '메뉴 순서를 저장했습니다.' })).toHaveCount(1);
 
   await navHome.click();
   await expect(navHome).toHaveAttribute('aria-current', 'page');
   await expect(activeLink).toHaveCount(1);
+  await expect(linkAfterDomestic).toHaveAttribute('data-account-id', secondAccountId);
   await expect(accountCards).toHaveCount(2);
   await expect(cardNamed(firstName)).toBeVisible();
   await expect(cardNamed(secondName)).toHaveAttribute('data-account-id', secondAccountId);
@@ -569,7 +584,7 @@ test('first-connection demo gives accounts of the same type separate sidebar lin
   await page.goto('/demo.html#us');
   await expect(weight).toHaveValue(ordinaryWeight, { timeout: 45_000 });
   await expect(extraTargetWeight).toHaveCount(0);
-  await expect(additionalNav).toBeHidden();
+  await expect(otherUsLinks).toHaveCount(0);
   await navHome.click();
   await expect(accountCards).toHaveCount(1);
   await expect(cardNamed(firstName)).toHaveCount(0);

@@ -193,6 +193,14 @@
       activeAccountId: activeAccount?.id ?? null,
       baseAccountName: kind => setupState.base.settings[nameKey(kind)],
       accountDefaultName: kind => activeAccount?.kind === kind ? activeAccount.defaultName : undefined,
+      navigationOrder: () => setupState.navigationOrder ?? setupState.base.settings["balance.navigation-order.v1"],
+      saveNavigationOrder(order) {
+        const previous = setupState.navigationOrder;
+        setupState.navigationOrder = order;
+        if (storeSetupState()) return;
+        setupState.navigationOrder = previous;
+        throw new Error("이 탭에 메뉴 순서를 저장하지 못했습니다.");
+      },
     });
   }
 
