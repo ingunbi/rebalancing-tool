@@ -42,8 +42,19 @@ class Element {
     if (name.startsWith('data-')) this.dataset[name.slice(5)] = String(value);
   }
   removeAttribute(name) { delete this.attributes[name]; }
-  append(...nodes) { this.children.push(...nodes); }
-  replaceChildren(...nodes) { this.children = nodes; }
+  append(...nodes) {
+    for (const node of nodes) if (node instanceof Element) node.parentElement = this;
+    this.children.push(...nodes);
+  }
+  replaceChildren(...nodes) {
+    this.children = [];
+    this.append(...nodes);
+  }
+  remove() {
+    const parent = this.parentElement;
+    parent.children = parent.children.filter(child => child !== this);
+    this.parentElement = null;
+  }
   addEventListener(name, listener) { this.events[name] = listener; }
   querySelectorAll(selector) {
     const result = [];
@@ -393,7 +404,79 @@ test('comparison after completion obtains a fresh plan and preserves the cash dr
   const request = calls.find(call => call.path === '/api/plan');
   assert.equal(request.method, 'POST');
   assert.deepEqual(JSON.parse(request.body).cash_usage, {mode:'amount', value:'100'});
+  assert.equal(Object.hasOwn(JSON.parse(request.body), 'symbols'), false);
   assert.equal(calls.filter(call => call.path.startsWith('/api/execute')).length, 0);
+});
+
+test('edited US tickers keep the cash draft and require comparison before saving', async () => {
+  const edited = {symbols: ['AAA', 'QQQ'], weights: {AAA: '50', QQQ: '30'},
+    cash_usage: {mode: 'amount', value: '75.25'}, buy_limit: null};
+  const {subject, element, responses, calls} = await app({'/api/preferences': edited});
+  const original = {...plan().preferences, weights: {AAA: '50', BBB: '40'}};
+  subject.state.savedPreferences = original;
+  subject.setEditorPreferences(original);
+  element('cash-value').value = '75.25';
+
+  const entry = element('us-target-symbol');
+  entry.value = '  qqq  ';
+  let prevented = false;
+  entry.events.keydown({key: 'Enter', preventDefault() { prevented = true; }});
+  assert.equal(prevented, true);
+  const cards = element('weight-inputs');
+  const inputs = () => cards.querySelectorAll('input[data-symbol]');
+  assert.deepEqual(inputs().map(input => input.dataset.symbol), ['AAA', 'BBB', 'QQQ']);
+  assert.equal(inputs()[2].value, '0');
+  assert.equal(element('cash-value').value, '75.25');
+  assert.equal(subject.state.planAt, 0);
+  assert.equal(element('execute').disabled, true);
+
+  entry.value = 'qqq';
+  element('us-target-add').events.click();
+  assert.match(element('us-target-status').textContent, /이미 목표 종목/);
+  assert.equal(inputs().length, 3);
+  const remove = cards.children[1].children[0].children[1];
+  assert.equal(remove.attributes['aria-label'], 'BBB 목표 종목 삭제');
+  remove.events.click();
+  inputs()[1].value = '30';
+  cards.events.input();
+  assert.equal(element('save-preferences').disabled, true);
+  assert.match(element('editor-message').textContent, /먼저 비교/);
+  await element('save-preferences').events.click();
+  assert.equal(calls.some(call => call.path === '/api/preferences'), false);
+
+  responses.push({status: 502, body: {error: 'Price lookup failed'}});
+  await subject.loadPlan();
+  assert.equal(inputs()[1].value, '30');
+  assert.equal(element('save-preferences').disabled, true);
+
+  const compared = {...plan('compared'), preferences: edited};
+  responses.push({body: compared}, {body: compared});
+  await subject.loadPlan();
+  assert.equal(element('save-preferences').disabled, false);
+  assert.deepEqual(JSON.parse(calls.findLast(call => call.path === '/api/plan').body), {...edited, no_sell: false});
+  await element('save-preferences').events.click();
+  assert.deepEqual(JSON.parse(calls.find(call => call.path === '/api/preferences').body), edited);
+  assert.deepEqual(Array.from(subject.state.savedPreferences.symbols), edited.symbols);
+
+  cards.children[1].children[0].children[1].events.click();
+  element('reset-preferences').events.click();
+  assert.deepEqual(inputs().map(input => input.dataset.symbol), ['AAA', 'QQQ']);
+  assert.equal(inputs()[1].value, '30');
+  assert.equal(element('cash-value').value, '75.25');
+  assert.ok(calls.every(call => !call.path.startsWith('/api/execute')));
+});
+
+test('the US editor locks ticker edits when an execution needs review', async () => {
+  const {subject, element} = await app();
+  subject.state.execId = 'active-execution';
+  subject.updateEditor();
+  const cards = element('weight-inputs');
+  assert.equal(element('editor-fields').disabled, true);
+  assert.equal(element('us-target-add').disabled, true);
+  element('us-target-symbol').value = 'QQQ';
+  element('us-target-add').events.click();
+  cards.children[0].children[0].children[1].events.click();
+  assert.deepEqual(cards.querySelectorAll('input[data-symbol]').map(input => input.dataset.symbol), ['AAA']);
 });
 
 

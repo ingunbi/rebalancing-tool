@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
@@ -12,6 +13,9 @@ from pathlib import Path
 from .config import ConfigError
 from .models import CashUsage, Target
 from .rebalance import validate_targets
+
+US_TICKER = re.compile(r"[A-Z][A-Z0-9]*(?:[.-][A-Z0-9]+)*")
+MAX_WEB_TARGETS = 30
 
 
 class PreferencesError(ConfigError):
@@ -23,16 +27,24 @@ class Preferences:
     weights: dict[str, Decimal]  # 사용자가 입력한 백분율: 17 = 17%
     cash_usage: CashUsage
     buy_limit: Decimal | None = None
+    symbols: tuple[str, ...] | None = None
 
     def to_json(self) -> dict:
         return {
             "weights": {symbol: str(value) for symbol, value in self.weights.items()},
             "cash_usage": {"mode": self.cash_usage.mode, "value": str(self.cash_usage.value)},
             **({"buy_limit": str(self.buy_limit)} if self.buy_limit is not None else {}),
+            **({"symbols": list(self.symbols)} if self.symbols is not None else {}),
         }
 
     def apply(self, targets: list[Target]) -> list[Target]:
-        return [replace(t, weight=self.weights[t.symbol] / Decimal("100")) for t in targets]
+        configured = {target.symbol: target for target in targets}
+        selected = []
+        for symbol in self.symbols or configured:
+            weight = self.weights[symbol] / Decimal("100")
+            target = configured.get(symbol)
+            selected.append(replace(target, weight=weight) if target else Target(symbol, weight))
+        return selected
 
 
 def _decimal(value, label: str) -> Decimal:
@@ -47,11 +59,20 @@ def _decimal(value, label: str) -> Decimal:
     return result
 
 
-def _weights(value, targets: list[Target]) -> dict[str, Decimal]:
-    symbols = {t.symbol for t in targets}
-    if not isinstance(value, dict) or set(value) != symbols:
-        raise PreferencesError("목표 비중은 기존 목표 종목을 모두 포함해야 하며 종목을 추가하거나 삭제할 수 없습니다.")
-    weights = {t.symbol: _decimal(value[t.symbol], f"{t.symbol} 비중") for t in targets}
+def _symbols(value) -> tuple[str, ...]:
+    if not isinstance(value, list) or not 1 <= len(value) <= MAX_WEB_TARGETS:
+        raise PreferencesError(f"목표 종목은 1~{MAX_WEB_TARGETS}개를 입력하세요.")
+    if any(not isinstance(symbol, str) or len(symbol) > 15 or not US_TICKER.fullmatch(symbol) for symbol in value):
+        raise PreferencesError("미국주식 종목코드를 영문 대문자로 올바르게 입력하세요.")
+    if len(set(value)) != len(value):
+        raise PreferencesError("같은 목표 종목을 두 번 추가할 수 없습니다.")
+    return tuple(value)
+
+
+def _weights(value, symbols: tuple[str, ...]) -> dict[str, Decimal]:
+    if not isinstance(value, dict) or set(value) != set(symbols):
+        raise PreferencesError("목표 비중에는 선택한 종목을 한 번씩 모두 포함해야 합니다.")
+    weights = {symbol: _decimal(value[symbol], f"{symbol} 비중") for symbol in symbols}
     if any(weight > 100 for weight in weights.values()):
         raise PreferencesError("종목별 목표 비중은 0~100% 사이여야 합니다.")
     if sum(weights.values(), Decimal("0")) > 100:
@@ -73,20 +94,26 @@ def _cash_usage(value) -> CashUsage:
 
 def defaults(targets: list[Target]) -> Preferences:
     validate_targets(targets)
-    weights = _weights({t.symbol: t.weight * Decimal("100") for t in targets}, targets)
+    weight_map = {target.symbol: target.weight * Decimal("100") for target in targets}
+    weights = _weights(weight_map, tuple(weight_map))
     return Preferences(weights, CashUsage())
 
 
-def parse(data: dict, targets: list[Target], base: Preferences) -> Preferences:
+def parse(data: dict, base: Preferences) -> Preferences:
+    symbols = _symbols(data["symbols"]) if "symbols" in data else base.symbols
+    order = symbols or tuple(base.weights)
+    if order != tuple(base.weights) and "weights" not in data:
+        raise PreferencesError("목표 종목을 바꿀 때는 각 종목의 비중을 함께 입력하세요.")
     buy_limit = data.get("buy_limit", base.buy_limit)
     if buy_limit is not None:
         buy_limit = _decimal(buy_limit, "총매수 한도")
         if buy_limit > Decimal("1000000000000") or buy_limit != buy_limit.quantize(Decimal("0.01")):
             raise PreferencesError("총매수 한도는 소수 둘째 자리까지 1조 달러 이하로 입력하세요.")
     return Preferences(
-        _weights(data["weights"], targets) if "weights" in data else dict(base.weights),
+        _weights(data.get("weights", base.weights), order),
         _cash_usage(data["cash_usage"]) if "cash_usage" in data else base.cash_usage,
         buy_limit,
+        symbols,
     )
 
 
@@ -124,15 +151,15 @@ def load(targets_path: str | Path, targets: list[Target]) -> tuple[Preferences, 
     except (OSError, ValueError, UnicodeError) as exc:
         raise PreferencesError(f"저장한 화면 설정({path.name})을 읽을 수 없습니다. 초기값을 다시 적용하고 저장하세요.") from exc
     if (not isinstance(data, dict) or not {"weights", "cash_usage"} <= set(data)
-            or set(data) - {"weights", "cash_usage", "buy_limit"}):
+            or set(data) - {"weights", "cash_usage", "buy_limit", "symbols"}):
         raise PreferencesError("저장한 화면 설정 형식이 올바르지 않습니다. 초기값을 다시 적용하고 저장하세요.")
-    return parse(data, targets, base), True
+    return parse(data, base), True
 
 
 def resolve(targets_path: str | Path, targets: list[Target], overrides: dict) -> Preferences:
     # A complete draft can replace a damaged preferences file.
     complete = {"weights", "cash_usage"} <= overrides.keys()
-    if complete and "buy_limit" in overrides:
+    if complete and {"buy_limit", "symbols"} <= overrides.keys():
         base = defaults(targets)
     else:
         try:
@@ -141,7 +168,7 @@ def resolve(targets_path: str | Path, targets: list[Target], overrides: dict) ->
             if not complete:
                 raise
             base = defaults(targets)
-    return parse(overrides, targets, base)
+    return parse(overrides, base)
 
 
 def save(targets_path: str | Path, preferences: Preferences) -> None:

@@ -28,6 +28,7 @@ class FakeBroker:
 
     def __init__(self):
         self.reads = 0
+        self.quote_calls = []
         self.positions = {
             "AAA": Position("AAA", "첫 종목", "NASD", 10, 10, D("10"), D("10")),
             "BBB": Position("BBB", "둘째 종목", "NYSE", 20, 20, D("20"), D("20")),
@@ -38,6 +39,9 @@ class FakeBroker:
         return AccountSnapshot(self.positions, D("1000"))
 
     def quote(self, symbol, exchange=None):
+        self.quote_calls.append((symbol, exchange))
+        if symbol == "VOO":
+            return D("25"), "AMEX"
         p = self.positions[symbol]
         return p.price, p.exchange
 
@@ -74,13 +78,96 @@ def edited(mode="amount", value="250.00"):
     return {"weights": {"AAA": "35.25", "BBB": "54.75"}, "cash_usage": {"mode": mode, "value": value}}
 
 
+def custom_symbols():
+    return {**edited(), "symbols": ["VOO", "AAA"], "weights": {"AAA": "35.25", "VOO": "54.75"}}
+
+
 def test_get_defaults_without_account_queries(env):
     app, broker, _ = env
     result = ok(app, "GET", "/api/preferences")
     assert {k: D(v) for k, v in result["weights"].items()} == {"AAA": D("40"), "BBB": D("60")}
     assert result["cash_usage"] == {"mode": "all", "value": "0"}
     assert result["defaults"]["weights"] == result["weights"]
+    assert "symbols" not in result and "symbols" not in result["defaults"]
     assert result["saved"] is False and broker.reads == 0
+
+
+def test_legacy_settings_load_without_migrating_their_file(env):
+    app, _, path = env
+    saved_path = preferences.path_for(path)
+    original = json.dumps(edited(), indent=4).encode() + b"\n"
+    saved_path.write_bytes(original)
+
+    result = ok(app, "GET", "/api/preferences")
+    assert result["saved"] is True and "symbols" not in result
+    assert result["weights"] == edited()["weights"]
+    assert ok(app, "POST", "/api/plan", {})["preferences"] == edited()
+    assert saved_path.read_bytes() == original
+    assert path.read_text(encoding="utf-8") == YAML
+
+
+def test_custom_symbols_compare_can_remove_a_holding_and_find_new_quote(env):
+    app, broker, path = env
+    chosen = custom_symbols()
+    result = ok(app, "POST", "/api/plan", chosen)
+
+    assert result["preferences"] == chosen
+    assert [row["symbol"] for row in result["rows"]] == chosen["symbols"]
+    assert [row["symbol"] for row in result["ignored"]] == ["BBB"]
+    assert result["rows"][0]["exchange"] == "AMEX"
+    assert result["rows"][1]["label"] == "첫 종목"
+    assert broker.quote_calls == [("VOO", None), ("AAA", "NASD")]
+    assert result["cash_target_weight"] == .1
+    assert not preferences.path_for(path).exists()
+
+
+def test_custom_symbols_save_and_restore_in_original_order(env):
+    app, broker, path = env
+    chosen = custom_symbols()
+    result = ok(app, "POST", "/api/preferences", chosen)
+
+    assert result["saved"] is True and result["symbols"] == chosen["symbols"]
+    assert broker.reads == 0
+    assert path.read_text(encoding="utf-8") == YAML
+    assert json.loads(preferences.path_for(path).read_bytes()) == chosen
+    assert list(path.parent.glob("*.tmp")) == []
+
+    app2 = web.WebApp(targets_path=path, broker_factory=lambda settings: broker,
+                      token="test-token", allowed_hosts={HOST})
+    restored = ok(app2, "GET", "/api/preferences")
+    assert restored["symbols"] == chosen["symbols"]
+    assert list(restored["weights"]) == chosen["symbols"]
+    assert "symbols" not in restored["defaults"]
+    assert ok(app2, "POST", "/api/plan", {})["preferences"] == chosen
+
+
+def test_custom_symbols_keep_saved_list_on_implicit_overrides(env):
+    app, _, path = env
+    chosen = custom_symbols()
+    ok(app, "POST", "/api/preferences", chosen)
+    new_weights = {"AAA": "20", "VOO": "60"}
+    result = ok(app, "POST", "/api/plan", {"weights": new_weights})
+    assert result["preferences"] == {**chosen, "weights": new_weights}
+    cash_only = {"cash_usage": {"mode": "percent", "value": "50"}}
+    result = ok(app, "POST", "/api/plan", cash_only)
+    assert result["preferences"] == {**chosen, **cash_only}
+    result = ok(app, "POST", "/api/plan", {"weights": new_weights, **cash_only, "buy_limit": None})
+    assert result["preferences"] == {**chosen, "weights": new_weights, **cash_only}
+    assert json.loads(preferences.path_for(path).read_bytes()) == chosen
+
+
+def test_complete_custom_draft_recovers_damaged_saved_settings(env):
+    app, _, path = env
+    saved_path = preferences.path_for(path)
+    saved_path.write_bytes(b"{broken")
+    chosen = custom_symbols()
+    draft = {**chosen, "buy_limit": None}
+
+    assert ok(app, "POST", "/api/plan", draft)["preferences"] == chosen
+    assert saved_path.read_bytes() == b"{broken"
+    assert ok(app, "POST", "/api/preferences", draft)["symbols"] == chosen["symbols"]
+    assert json.loads(saved_path.read_bytes()) == chosen
+    assert path.read_text(encoding="utf-8") == YAML
 
 
 def test_preview_applies_weights_and_cash_without_saving(env):
@@ -142,6 +229,17 @@ def test_persisted_buy_limit_applies_until_explicitly_cleared(env):
     {"weights": {"AAA": "Infinity", "BBB": "50"}},
     {"weights": {"AAA": True, "BBB": "50"}},
     {"weights": None},
+    {"symbols": None, "weights": {}},
+    {"symbols": "AAA", "weights": {"AAA": "100"}},
+    {"symbols": [], "weights": {}},
+    {"symbols": ["AAA", "AAA"], "weights": {"AAA": "100"}},
+    {"symbols": [f"T{n}" for n in range(31)], "weights": {f"T{n}": "1" for n in range(31)}},
+    {"symbols": ["1AAA"], "weights": {"1AAA": "100"}},
+    {"symbols": ["voo"], "weights": {"voo": "100"}},
+    {"symbols": ["A.B-"], "weights": {"A.B-": "100"}},
+    {"symbols": ["A" * 16], "weights": {"A" * 16: "100"}},
+    {"symbols": ["VOO"]},
+    {"symbols": ["VOO"], "weights": {"AAA": "100"}},
     {"cash_usage": {"mode": "percent", "value": "100.001"}},
     {"cash_usage": {"mode": "amount", "value": "-1"}},
     {"cash_usage": {"mode": "amount", "value": "NaN"}},

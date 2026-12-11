@@ -52,8 +52,8 @@
 
   async function rememberUsPreferences(response) {
     try {
-      const { weights, cash_usage, buy_limit } = await response.clone().json();
-      localStorage.setItem(usPreferencesKey, JSON.stringify({ weights, cash_usage, buy_limit }));
+      const { weights, cash_usage, buy_limit, symbols } = await response.clone().json();
+      localStorage.setItem(usPreferencesKey, JSON.stringify({ weights, cash_usage, buy_limit, symbols }));
     } catch {
       // A browser with storage disabled can still save for the current worker.
     }
@@ -78,8 +78,8 @@
     } else {
       const response = await demoRequest("/api/preferences", { headers: apiHeaders });
       if (!response.ok) throw new Error("저장한 비중을 확인하지 못했습니다.");
-      const { saved, weights, cash_usage, buy_limit } = await response.json();
-      if (saved) preferences = { weights, cash_usage, buy_limit };
+      const { saved, weights, cash_usage, buy_limit, symbols } = await response.json();
+      if (saved) preferences = { weights, cash_usage, buy_limit, symbols };
     }
     try {
       sessionStorage.setItem(resetKey, JSON.stringify({ scope, preferences }));
