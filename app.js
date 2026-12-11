@@ -575,6 +575,43 @@ function renderAccount(data) {
 
 // ---------------------------------------------------------------- 비중 · 현금 편집
 
+function ungroupAmount(value) {
+  // Grouping separators belong to the integer part only.
+  return String(value).replace(/^[+-]?[\d,]+/, whole => whole.replaceAll(",", ""));
+}
+
+function groupAmount(value) {
+  return ungroupAmount(value).replace(/^[+-]?\d+(?=\.|$)/, whole =>
+    whole.replace(/\B(?=(?:\d{3})+(?!\d))/g, ","));
+}
+
+function isAmount(value) {
+  return /^\+?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value)
+    && Number.isFinite(Number(value));
+}
+
+function formatAmountInput(input) {
+  const previous = input.value;
+  const formatted = groupAmount(previous);
+  if (formatted === previous) return;
+  const offset = previous.slice(0, input.selectionStart).replaceAll(",", "").length;
+  input.value = formatted;
+  let cursor = 0;
+  for (let count = 0; cursor < formatted.length && count < offset; cursor++) {
+    if (formatted[cursor] !== ",") count++;
+  }
+  input.setSelectionRange(cursor, cursor);
+}
+
+function cashValueInput(mode) {
+  const input = $("cash-value");
+  const type = mode === "percent" ? "number" : "text";
+  if (input.type !== type) input.type = type;
+  input.max = mode === "percent" ? "100" : "";
+  return input;
+}
+
+
 function preferencesOnly(p) {
   return { weights: { ...p.weights }, cash_usage: { ...p.cash_usage }, buy_limit: p.buy_limit ?? null };
 }
@@ -592,8 +629,9 @@ function setEditorPreferences(preferences) {
         h("span", { "aria-hidden": "true" }, "%")));
   }));
   $("cash-mode").value = preferences.cash_usage.mode;
-  $("cash-value").value = preferences.cash_usage.value;
-  $("buy-limit").value = preferences.buy_limit ?? "";
+  cashValueInput(preferences.cash_usage.mode).value = preferences.cash_usage.mode === "amount"
+    ? groupAmount(preferences.cash_usage.value) : preferences.cash_usage.value;
+  $("buy-limit").value = groupAmount(preferences.buy_limit ?? "");
   updateEditor();
 }
 
@@ -610,12 +648,13 @@ function draftPreferences() {
   if (!Object.keys(weights).length) throw new Error("목표 비중을 불러오는 중입니다.");
   if (sum > 100 + 1e-9) throw new Error(`비중 합계가 ${sum.toFixed(2)}%입니다. 100% 이하로 맞춰 주세요.`);
   const mode = $("cash-mode").value;
-  const value = mode === "all" ? "0" : $("cash-value").value.trim();
-  if (!value || !Number.isFinite(Number(value)) || Number(value) < 0)
+  const cash = $("cash-value").value.trim();
+  const value = mode === "all" ? "0" : mode === "amount" ? ungroupAmount(cash) : cash;
+  if (!isAmount(value))
     throw new Error("사용할 현금을 0 이상으로 입력해 주세요.");
   if (mode === "percent" && Number(value) > 100) throw new Error("현금 사용 비율은 100% 이하여야 합니다.");
-  const limit = $("buy-limit").value.trim();
-  if (limit && (!Number.isFinite(Number(limit)) || Number(limit) < 0)) {
+  const limit = ungroupAmount($("buy-limit").value.trim());
+  if (limit && !isAmount(limit)) {
     throw new Error("총매수 한도를 0 이상으로 입력해 주세요.");
   }
   const available = state.plan?.account_cash;
@@ -632,7 +671,6 @@ function updateEditor(message) {
   const mode = $("cash-mode").value;
   $("cash-value-field").hidden = mode === "all";
   $("cash-value-label").textContent = mode === "percent" ? "사용 비율 (%)" : "사용 금액 (USD)";
-  $("cash-value").max = mode === "percent" ? "100" : "";
   const sum = [...$("weight-inputs").querySelectorAll("input")].reduce((total, input) => total + (Number(input.value) || 0), 0);
   $("weight-total").textContent = `${sum.toFixed(2)}%`;
   $("target-cash-weight").textContent = sum > 100 + 1e-9
@@ -1803,11 +1841,18 @@ $("home-refresh").addEventListener("click", () => loadHome(true));
 $("home-display-krw").addEventListener("click", () => selectHomeCurrency("KRW"));
 $("home-display-usd").addEventListener("click", () => selectHomeCurrency("USD"));
 $("weight-inputs").addEventListener("input", markEditorChanged);
-$("cash-value").addEventListener("input", markEditorChanged);
-$("buy-limit").addEventListener("input", markEditorChanged);
+$("cash-value").addEventListener("input", event => {
+  if ($("cash-mode").value === "amount") formatAmountInput(event.target);
+  markEditorChanged();
+});
+$("buy-limit").addEventListener("input", event => {
+  formatAmountInput(event.target);
+  markEditorChanged();
+});
 $("cash-mode").addEventListener("change", () => {
-  $("cash-value").value = $("cash-mode").value === "percent" ? "100"
-    : $("cash-mode").value === "amount" ? String(state.plan?.account_cash ?? 0) : "0";
+  const mode = $("cash-mode").value;
+  cashValueInput(mode).value = mode === "percent" ? "100"
+    : mode === "amount" ? groupAmount(state.plan?.account_cash ?? 0) : "0";
   markEditorChanged();
 });
 $("preferences-form").addEventListener("submit", (event) => {

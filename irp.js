@@ -63,8 +63,8 @@
     el('irp-cash-weight').textContent = Number.isFinite(value) && value <= 100 + 1e-9 ? `${Math.max(0, 100 - value).toFixed(2)}%` : '합계 확인 필요';
   }
   function controls() { el('irp-cash-field').hidden = el('irp-cash-mode').value === 'deposit'; }
-  function payload() { return {targets:rows(),cash_mode:el('irp-cash-mode').value,cash:el('irp-cash').value,fee_pct:el('irp-fee').value,
-    buy_limit:el('irp-buy-limit').value || null}; }
+  function payload() { return {targets:rows(),cash_mode:el('irp-cash-mode').value,cash:ungroupAmount(el('irp-cash').value.trim()),fee_pct:el('irp-fee').value,
+    buy_limit:ungroupAmount(el('irp-buy-limit').value.trim()) || null}; }
   function restore(useDefaults = false) {
     const saved = useDefaults ? null : window.sharedSettings.get(draftKey);
     el('irp-targets').replaceChildren();
@@ -75,8 +75,8 @@
     if (!targets.length) targets.push({});
     targets.forEach(addRow);
     el('irp-cash-mode').value = ['deposit','amount','simulation'].includes(saved?.cash_mode) ? saved.cash_mode : 'deposit';
-    el('irp-cash').value = saved?.cash ?? 0;
-    el('irp-buy-limit').value = saved?.buy_limit ?? '';
+    el('irp-cash').value = groupAmount(saved?.cash ?? 0);
+    el('irp-buy-limit').value = groupAmount(saved?.buy_limit ?? '');
     el('irp-fee').value = saved?.fee_pct ?? '0.02';
     controls(); invalidate();
     el('irp-message').textContent = saved ? '서버에 저장한 설정을 불러왔습니다.' : '기본 목표 비중을 적용했습니다. 추가 보유 종목은 0%로 표시합니다.';
@@ -156,9 +156,15 @@
   async function compare(save) {
 
     invalidate();
+    const data = payload();
+    const wholeWon = value => isAmount(value) && Number.isInteger(Number(value)) && Number(value) <= 1e12;
+    if ((data.cash_mode !== 'deposit' && !wholeWon(data.cash))
+        || (data.buy_limit !== null && !wholeWon(data.buy_limit))) {
+      el('irp-message').textContent = '사용 금액과 총매수 한도를 0원 이상 1조 원 이하의 정수로 입력하세요.';
+      return;
+    }
     const requested = revision;
     const request = ++requestId;
-    const data = payload();
     const savedKey = draftKey;
     const kind = account.kind;
     let saved = false;
@@ -183,7 +189,10 @@
   }));
   el('irp-defaults').addEventListener('click',()=>restore(true));
   el('irp-form').addEventListener('submit', e=>{e.preventDefault();compare(false);});
-  el('irp-form').addEventListener('input',()=>{invalidate();total();controls();});
+  el('irp-form').addEventListener('input', ({target}) => {
+    if (target === el('irp-cash') || target === el('irp-buy-limit')) formatAmountInput(target);
+    invalidate();total();controls();
+  });
   el('irp-form').addEventListener('change',()=>{invalidate();controls();});
   el('irp-add').addEventListener('click',()=>{if(rows().length<30){addRow();el('irp-advanced').open=true;el('irp-target-editors').lastElementChild.querySelector('input').focus();invalidate();}});
   el('irp-save').addEventListener('click',()=>compare(true));
