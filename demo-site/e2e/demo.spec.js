@@ -1,0 +1,111 @@
+import { expect, test } from '@playwright/test';
+
+async function openDemo(page, baseURL, account) {
+  const origin = new URL(baseURL);
+  expect(['127.0.0.1', 'localhost']).toContain(origin.hostname);
+
+  const unexpected = [];
+  // The Pages demo handles API requests inside its worker. Only static files
+  // should reach the HTTP server. Prevent traffic to any external host.
+  await page.context().route(/^https?:\/\//, route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.origin === origin.origin && !/^\/(api|auth)(\/|$)/.test(url.pathname)
+        && ['GET', 'HEAD'].includes(request.method())) {
+      return route.continue();
+    }
+    unexpected.push(request.url());
+    return route.abort();
+  });
+
+  await page.goto(`/demo.html#${account}`);
+  await expect(page.getByRole('button', { name: '데모 초기화' })).toBeEnabled({ timeout: 45_000 });
+  return unexpected;
+}
+
+test('US demo adds and removes targets, groups dollar amounts, and restores saved settings', async ({ page, baseURL }) => {
+  const unexpectedRequests = await openDemo(page, baseURL, 'us');
+  const editor = page.locator('#preferences-form');
+  const chart = page.locator('#allocation-chart');
+  const editorStatus = editor.locator('#editor-message');
+  const cashMode = editor.getByRole('combobox', { name: '현금 사용 방식' });
+  const cash = editor.getByLabel('사용 금액 (USD)', { exact: true });
+  const limit = editor.getByLabel('총매수 한도 (USD)', { exact: true });
+  const compare = editor.getByRole('button', { name: '이 설정으로 다시 비교', exact: true });
+  const save = editor.getByRole('button', { name: '저장하고 다시 비교', exact: true });
+  const weight = symbol => editor.getByLabel(`${symbol} 목표 비중 (%)`, { exact: true });
+  const add = editor.locator('#us-target-add');
+
+  await expect(chart.getByText('SPYM', { exact: true })).toBeVisible();
+  await expect(weight('SPYM')).toHaveValue(/^50(?:\.0+)?$/);
+  await expect(weight('IEF')).toHaveValue(/^25(?:\.0+)?$/);
+  await expect(weight('IAU')).toHaveValue(/^15(?:\.0+)?$/);
+  await expect(weight('QQQ')).toHaveCount(0);
+
+  await expect(add).toBeHidden();
+  await editor.locator('#us-advanced > summary').click();
+  await add.click();
+  const ticker = editor.locator('#us-target-symbol');
+  await expect(ticker).toBeFocused();
+  await ticker.fill('qqq');
+  await ticker.press('Enter');
+  await expect(weight('QQQ')).toHaveValue('0');
+  await editor.getByRole('button', { name: 'IAU 목표 종목 삭제', exact: true }).click();
+  await expect(weight('IAU')).toHaveCount(0);
+
+  await weight('QQQ').fill('15');
+  await weight('SPYM').fill('45.25');
+  await expect(editor.locator('#weight-total')).toHaveText('85.25%');
+  await expect(editor.locator('#target-cash-weight')).toHaveText('14.75%');
+  await expect(editorStatus).toContainText('종목을 변경한 뒤 먼저 비교해 주세요.');
+  await expect(save).toBeDisabled();
+
+  await cashMode.selectOption('amount');
+  await cash.clear();
+  await cash.pressSequentially('100000.50');
+  await expect(cash).toHaveValue('100,000.50');
+  await expect(compare).toBeDisabled();
+
+  await cash.fill('100.50');
+  await limit.pressSequentially('12345.67');
+  await expect(limit).toHaveValue('12,345.67');
+  await compare.click();
+  await expect(chart.getByText('QQQ', { exact: true })).toBeVisible();
+  await expect(chart.getByText('IAU', { exact: true })).toHaveCount(0);
+  await expect(save).toBeEnabled();
+
+  await save.click();
+  await expect(editorStatus).toHaveText('설정을 저장하고 다시 비교했습니다.');
+  await page.reload();
+
+  await expect(chart.getByText('QQQ', { exact: true })).toBeVisible({ timeout: 45_000 });
+  await expect(weight('QQQ')).toHaveValue('15');
+  await expect(weight('SPYM')).toHaveValue('45.25');
+  await expect(weight('IEF')).toHaveValue(/^25(?:\.0+)?$/);
+  await expect(weight('IAU')).toHaveCount(0);
+  await expect(cashMode).toHaveValue('amount');
+  await expect(cash).toHaveValue('100.50');
+  await expect(limit).toHaveValue('12,345.67');
+  expect(unexpectedRequests).toEqual([]);
+});
+
+test('ISA demo groups whole-won amounts and uses them in the comparison', async ({ page, baseURL }) => {
+  const unexpectedRequests = await openDemo(page, baseURL, 'isa');
+  const editor = page.locator('#irp-form');
+  const results = page.locator('#irp-results');
+  const cash = editor.getByLabel('계산에 포함할 총현금 (원)', { exact: true });
+  const limit = editor.getByLabel('총매수 한도 (원)', { exact: true });
+
+  await expect(results).toBeVisible();
+  await editor.getByRole('combobox', { name: '현금 사용 방식' }).selectOption('simulation');
+  await cash.clear();
+  await cash.pressSequentially('1000000');
+  await limit.pressSequentially('300000');
+  await expect(cash).toHaveValue('1,000,000');
+  await expect(limit).toHaveValue('300,000');
+
+  await editor.getByRole('button', { name: '이 설정으로 다시 비교', exact: true }).click();
+  await expect(results).toBeVisible();
+  await expect(results.locator('#irp-result-basis')).toContainText('입금 예정 금액을 가정한 비교');
+  expect(unexpectedRequests).toEqual([]);
+});

@@ -55,6 +55,21 @@ python -m http.server --bind 127.0.0.1 --directory dist/pages 8000
 
 공개 데모의 Worker는 네트워크 브로커 요청을 막고 가상 계좌만 사용합니다. 계좌 연결이 필요한 서버는 각 사용자의 컴퓨터에서 별도로 실행됩니다.
 
+### 실제 브라우저 테스트
+
+[Demo browser tests 워크플로](../.github/workflows/demo-browser.yml)는 `main`으로 푸시하거나 PR을 열면 공개 데모를 새로 빌드하고 Chromium에서 검사합니다. 미국주식 목표 종목 추가·삭제, 달러·원화 금액의 천 단위 표시, 저장 후 새로고침 복원을 가상 계좌로 확인합니다.
+
+로컬에서 동일한 테스트를 실행하려면 저장소 루트에서 다음 명령을 실행합니다.
+
+```sh
+python3 demo-site/build.py --site dist/pages
+npm ci --prefix demo-site/e2e
+npm --prefix demo-site/e2e exec -- playwright install --only-shell chromium
+npm --prefix demo-site/e2e test
+```
+
+테스트가 루프백에 임시 서버를 띄웁니다. Linux에서 Chromium 시스템 패키지가 필요한 경우 설치 명령에 `--with-deps`를 추가합니다. 실행에 실패하면 스크린샷과 추적 파일을 `demo-site/e2e/test-results/`에서 확인할 수 있으며 GitHub Actions에서도 실패한 실행에 첨부됩니다.
+
 ## 직접 운영
 
 기본 서버는 루프백에만 바인딩합니다. 브라우저와 다른 기기에서 접속하려면 리버스 프록시에 HTTPS를 구성하고 서버에 실제 원본 주소 한 개를 지정합니다.

@@ -177,18 +177,7 @@
         <form id="preferences-form" novalidate>
           <fieldset id="editor-fields">
             <legend class="visually-hidden">리밸런싱 설정</legend>
-            <div class="us-target-add">
-              <div class="us-target-controls">
-                <label class="editor-field" for="us-target-symbol"><span>미국주식 티커</span>
-                  <input id="us-target-symbol" class="input" type="text" maxlength="15" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="예: QQQ" aria-describedby="us-target-help us-target-status">
-                </label>
-                <button id="us-target-add" class="btn" type="button">종목 추가</button>
-              </div>
-              <p id="us-target-help" class="us-target-help">목표 종목은 최대 30개까지 추가할 수 있습니다.<span id="us-demo-ticker-help" hidden> 데모에서는 QQQ, VOO, GLD를 추가해 볼 수 있습니다.</span></p>
-              <p id="us-target-status" class="us-target-status" role="status"></p>
-            </div>
             <div id="weight-inputs" class="weight-inputs"></div>
-            <p class="us-target-help us-target-removal">목표에서 삭제한 보유 종목은 미관리 종목 설정에 따라 계산에서 제외되거나 매도 계획에 포함됩니다.</p>
             <div class="weights-total"><span>종목 비중 합계 <strong id="weight-total">—</strong></span><span>현금 목표 <strong id="target-cash-weight">—</strong></span></div>
             <div class="cash-controls">
               <label class="editor-field" for="cash-mode"><span>현금 사용 방식</span>
@@ -203,11 +192,29 @@
               <div id="cash-preview" class="cash-preview" aria-live="polite">현금을 조회한 뒤 사용 한도를 보여드립니다.</div>
             </div>
             <p class="editor-explanation">총매수 한도에 0을 입력하면 매도대금만 사용합니다. 양수 한도는 예상 수수료를 포함한 매수 합계에 적용됩니다. 사용하지 않을 현금은 목표 비중 계산에서 제외합니다.</p>
-            <details class="advanced-settings"><summary>추가 설정</summary><div class="advanced-content"><label class="switch" title="보유 종목을 매도하지 않고, 주문 가능한 현금으로 매수만 합니다.">
-            <input id="no-sell" type="checkbox">
-            <span class="switch-track"><span class="switch-thumb"></span></span>
-            <span>매도 없이 매수만</span>
-          </label></div></details>
+            <details id="us-advanced" class="advanced-settings">
+              <summary>추가 설정</summary>
+              <div class="advanced-content">
+                <label class="switch" title="보유 종목을 매도하지 않고, 주문 가능한 현금으로 매수만 합니다.">
+                  <input id="no-sell" type="checkbox">
+                  <span class="switch-track"><span class="switch-thumb"></span></span>
+                  <span>매도 없이 매수만</span>
+                </label>
+                <div class="advanced-actions">
+                  <button id="us-target-add" class="btn small" type="button" aria-controls="us-target-entry" aria-expanded="false">+ 종목 추가</button>
+                </div>
+                <p id="us-target-help" class="us-target-help">목표 종목은 최대 30개까지 추가할 수 있습니다.<span id="us-demo-ticker-help" hidden> 데모에서는 QQQ, VOO, GLD를 추가해 볼 수 있습니다.</span></p>
+                <div id="us-target-editors" class="target-editors"></div>
+                <div id="us-target-entry" class="target-editor" hidden>
+                  <label class="editor-field" for="us-target-symbol"><span>미국주식 티커</span>
+                    <input id="us-target-symbol" class="input" type="text" maxlength="15" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="예: QQQ" aria-describedby="us-target-help us-target-status">
+                  </label>
+                  <button id="us-target-confirm" class="btn small" type="button">추가</button>
+                </div>
+                <p id="us-target-status" class="us-target-status" role="status"></p>
+                <p class="us-target-help">목표에서 삭제한 보유 종목은 미관리 종목 설정에 따라 계산에서 제외되거나 매도 계획에 포함됩니다.</p>
+              </div>
+            </details>
             <div id="editor-message" class="editor-message" role="status" aria-live="polite"></div>
             <div class="editor-actions">
               <button id="reset-preferences" class="btn" type="button">저장한 설정 불러오기</button>

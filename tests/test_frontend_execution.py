@@ -418,6 +418,11 @@ test('edited US tickers keep the cash draft and require comparison before saving
   element('cash-value').value = '75.25';
 
   const entry = element('us-target-symbol');
+  const draftRow = element('us-target-entry');
+  const editors = element('us-target-editors');
+  assert.equal(draftRow.hidden, true);
+  element('us-target-add').events.click();
+  assert.equal(draftRow.hidden, false);
   entry.value = '  qqq  ';
   let prevented = false;
   entry.events.keydown({key: 'Enter', preventDefault() { prevented = true; }});
@@ -425,18 +430,23 @@ test('edited US tickers keep the cash draft and require comparison before saving
   const cards = element('weight-inputs');
   const inputs = () => cards.querySelectorAll('input[data-symbol]');
   assert.deepEqual(inputs().map(input => input.dataset.symbol), ['AAA', 'BBB', 'QQQ']);
+  assert.equal(editors.children.length, 3);
+  assert.equal(draftRow.hidden, true);
   assert.equal(inputs()[2].value, '0');
   assert.equal(element('cash-value').value, '75.25');
   assert.equal(subject.state.planAt, 0);
   assert.equal(element('execute').disabled, true);
 
-  entry.value = 'qqq';
   element('us-target-add').events.click();
+  entry.value = 'qqq';
+  element('us-target-confirm').events.click();
   assert.match(element('us-target-status').textContent, /이미 목표 종목/);
   assert.equal(inputs().length, 3);
-  const remove = cards.children[1].children[0].children[1];
+  assert.equal(draftRow.hidden, false);
+  const remove = editors.children[1].children[2];
   assert.equal(remove.attributes['aria-label'], 'BBB 목표 종목 삭제');
   remove.events.click();
+  assert.equal(editors.children.length, 2);
   inputs()[1].value = '30';
   cards.events.input();
   assert.equal(element('save-preferences').disabled, true);
@@ -458,9 +468,10 @@ test('edited US tickers keep the cash draft and require comparison before saving
   assert.deepEqual(JSON.parse(calls.find(call => call.path === '/api/preferences').body), edited);
   assert.deepEqual(Array.from(subject.state.savedPreferences.symbols), edited.symbols);
 
-  cards.children[1].children[0].children[1].events.click();
+  editors.children[1].children[2].events.click();
   element('reset-preferences').events.click();
   assert.deepEqual(inputs().map(input => input.dataset.symbol), ['AAA', 'QQQ']);
+  assert.equal(editors.children[1].children[2].attributes['aria-label'], 'QQQ 목표 종목 삭제');
   assert.equal(inputs()[1].value, '30');
   assert.equal(element('cash-value').value, '75.25');
   assert.ok(calls.every(call => !call.path.startsWith('/api/execute')));
@@ -475,7 +486,9 @@ test('the US editor locks ticker edits when an execution needs review', async ()
   assert.equal(element('us-target-add').disabled, true);
   element('us-target-symbol').value = 'QQQ';
   element('us-target-add').events.click();
-  cards.children[0].children[0].children[1].events.click();
+  element('us-target-confirm').events.click();
+  assert.equal(element('us-target-entry').hidden, true);
+  element('us-target-editors').children[0].children[2].events.click();
   assert.deepEqual(cards.querySelectorAll('input[data-symbol]').map(input => input.dataset.symbol), ['AAA']);
 });
 
