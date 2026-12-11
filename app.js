@@ -231,14 +231,10 @@ function renderAccountHeading() {
 
 function renderAccountNames() {
   const setup = window.browserDemoSetup;
-  for (const element of document.querySelectorAll(".nav-account-custom")) {
+  for (const element of document.querySelectorAll(".nav-link[data-view] .nav-account-custom")) {
     const kind = element.dataset.accountName;
     const name = setup?.activeAccountId ? setup.baseAccountName(kind) || homeTitles[kind] : accountDisplayName(kind);
-    const custom = name !== homeTitles[kind];
-    element.previousElementSibling.hidden = custom;
-    element.hidden = !custom;
-    element.textContent = custom ? name : "";
-    element.closest(".nav-link").querySelector(".nav-grip")?.setAttribute("aria-label", `${name} 순서 이동`);
+    setNavAccountName(element, name, name !== homeTitles[kind]);
   }
   for (const option of $("fills-account").options || []) {
     option.textContent = accountDisplayName(option.value);
@@ -256,17 +252,39 @@ function renderAccountNames() {
   if (state.view === "home" && state.home) renderHome(state.home);
 }
 
+function setNavAccountName(element, name, custom) {
+  element.previousElementSibling.hidden = custom;
+  element.hidden = !custom;
+  element.textContent = custom ? name : "";
+  element.closest(".nav-link").querySelector(".nav-grip")?.setAttribute("aria-label", `${name} 순서 이동`);
+}
+
 function renderAdditionalAccountNav() {
   const setup = window.browserDemoSetup;
   const accounts = setup?.listAdditionalAccounts?.() || [];
-  const nav = $("additional-account-nav");
-  nav.hidden = accounts.length === 0;
-  $("additional-account-links").replaceChildren(...accounts.map(account => {
-    const name = account.name || account.defaultName || homeTitles[account.kind];
-    return h("a", { class: "nav-link", href: account.href, "aria-label": name,
-      "aria-current": account.id === setup.activeAccountId ? "page" : null },
-    h("span", { class: "additional-account-name" }, name), h("small", {}, homeTitles[account.kind]));
-  }));
+  if (!accounts.length) return;
+  const nav = document.querySelector(".side-nav");
+  const existing = new Map([...nav.querySelectorAll("[data-account-id]")].map(link => [link.dataset.accountId, link]));
+  let inserted = false;
+  for (const account of accounts) {
+    let link = existing.get(account.id);
+    if (!link) {
+      const original = nav.querySelector(`.nav-link[data-view="${account.kind}"]`);
+      const previous = [...nav.querySelectorAll(`[data-account-kind="${account.kind}"]`)].at(-1) || original;
+      link = original.cloneNode(true);
+      link.removeAttribute("data-view");
+      link.removeAttribute("aria-current");
+      link.querySelector(".nav-grip")?.remove();
+      link.dataset.accountId = account.id;
+      link.dataset.accountKind = account.kind;
+      link.href = account.href;
+      if (account.id === setup.activeAccountId) link.setAttribute("aria-current", "page");
+      previous.after(link);
+      inserted = true;
+    }
+    setNavAccountName(link.querySelector(".nav-account-custom"), account.name, true);
+  }
+  if (inserted) window.refreshAccountNavigation?.();
 }
 
 function showAccountNameNotice(message, failed = false) {

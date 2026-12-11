@@ -3,32 +3,50 @@
   const nav = document.querySelector('.side-nav');
   if (!nav) return;
   const key = 'balance.navigation-order.v1';
-  const items = () => [...nav.querySelectorAll('.nav-link[data-view]')];
-  const original = items();
+  const setup = window.browserDemoSetup;
+  const items = () => [...nav.querySelectorAll('.nav-link[data-view], .nav-link[data-account-id][data-account-kind]')];
+  const itemId = item => item.dataset.accountId ? `account:${item.dataset.accountId}`
+    : item.dataset.view || item.dataset.kind || item.getAttribute('href')?.slice(1);
+  const accountKind = link => link.dataset.accountKind || link.dataset.view;
+  const savedOrder = () => setup?.navigationOrder ? setup.navigationOrder() : window.sharedSettings.get(key);
   const status = document.createElement('span');
   status.className = 'visually-hidden';
   status.setAttribute('role', 'status');
   nav.after(status);
   function apply(saved) {
     if (!Array.isArray(saved)) return;
-    const byId = new Map(original.map(a => [a.dataset.view, a]));
-    [...new Set(saved)].forEach(id => { if (byId.has(id)) nav.append(byId.get(id)); });
-    original.filter(a => !saved.includes(a.dataset.view)).forEach(a => nav.append(a));
+    const current = items();
+    const byId = new Map(current.map(link => [itemId(link), link]));
+    const ordered = [];
+    for (const id of saved) {
+      if (!byId.has(id)) continue;
+      ordered.push(byId.get(id));
+      byId.delete(id);
+    }
+    for (const link of byId.values()) {
+      if (!link.dataset.accountId) ordered.push(link);
+    }
+    for (const link of byId.values()) {
+      if (!link.dataset.accountId) continue;
+      const previous = ordered.findLastIndex(item => accountKind(item) === accountKind(link));
+      if (previous === -1) ordered.push(link);
+      else ordered.splice(previous + 1, 0, link);
+    }
+    if (ordered.some((link, index) => link !== current[index])) nav.append(...ordered);
     syncAccountOrder();
   }
   let changed = false, saveQueue = Promise.resolve();
   window.sharedSettings.ready.then(()=>{
-    if(!changed)apply(window.sharedSettings.get(key));
+    if(!changed)apply(savedOrder());
   }).catch(e=>{status.textContent=e.message;status.className='nav-save-error';});
   function syncAccountOrder() {
-    const order = items().map(a => a.dataset.view);
+    const order = items().map(itemId);
     for (const id of ['home-accounts', 'home-connections']) {
       const container = document.getElementById(id);
       if (!container) continue;
       const children = [...container.children];
-      const kind = child => child.dataset.kind || child.getAttribute('href')?.slice(1);
-      order.forEach(view => children.filter(child => kind(child) === view).forEach(child => container.append(child)));
-      children.filter(child => !order.includes(kind(child))).forEach(child => container.append(child));
+      order.forEach(id => children.filter(child => itemId(child) === id).forEach(child => container.append(child)));
+      children.filter(child => !order.includes(itemId(child))).forEach(child => container.append(child));
     }
   }
   window.syncAccountOrder = syncAccountOrder;
@@ -36,23 +54,32 @@
   function save() {
     changed=true;
     syncAccountOrder();
-    const order=items().map(a=>a.dataset.view);
+    const order=items().map(itemId);
     status.className='visually-hidden';
     status.textContent='메뉴 순서를 저장하는 중…';
     saveQueue=saveQueue.catch(()=>{}).then(async()=>{
       try {
-        await window.sharedSettings.ready;
-        await window.sharedSettings.save(key,order);
-        status.textContent='메뉴 순서를 서버에 저장했습니다.';
+        if (setup?.saveNavigationOrder) {
+          setup.saveNavigationOrder(order);
+          status.textContent = '메뉴 순서를 저장했습니다.';
+        } else {
+          await window.sharedSettings.ready;
+          await window.sharedSettings.save(key,order);
+          status.textContent='메뉴 순서를 서버에 저장했습니다.';
+        }
       } catch(e) {
         status.textContent=e.message;
         status.className='nav-save-error';
-        try {await window.sharedSettings.refresh();apply(window.sharedSettings.get(key));}catch{}
+        try {
+          if (!setup?.saveNavigationOrder) await window.sharedSettings.refresh();
+          apply(savedOrder());
+        } catch {}
       }
     });
   }
   let drag = null, suppressClick = false;
-  original.forEach(link => {
+  function addGrip(link) {
+    if (link.querySelector('.nav-grip')) return;
     link.draggable = false;
     const grip = document.createElement('span');
     grip.className = 'nav-grip';
@@ -60,7 +87,7 @@
     grip.tabIndex = 0;
     grip.setAttribute('role', 'button');
     const label = link.querySelector('span').childNodes;
-    const name = [...label].map(n => n.nodeType === 3 ? n.textContent : n.tagName === 'SMALL' ? '' : n.textContent).join('').trim();
+    const name = [...label].map(node => node.tagName === 'SMALL' || node.hidden ? '' : node.textContent).join('').trim();
     grip.setAttribute('aria-label', name + ' 순서 이동');
     grip.title = '드래그 또는 방향키로 메뉴 순서 변경';
     grip.addEventListener('keydown', event => {
@@ -73,7 +100,12 @@
       grip.focus(); save();
     });
     link.append(grip);
-  });
+  }
+  items().forEach(addGrip);
+  window.refreshAccountNavigation = () => {
+    items().forEach(addGrip);
+    if (!changed) apply(savedOrder());
+  };
   nav.addEventListener('pointerdown', event => {
     const link = event.target.closest('.nav-link');
     if (!link || event.button !== 0 || drag) return;
