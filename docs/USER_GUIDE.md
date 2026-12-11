@@ -17,6 +17,8 @@
 
 [API 키 재연결 체험](https://ingunbi.github.io/rebalancing-tool/demo.html?reconnect=1#us)은 다섯 가상 계좌가 연결된 상태로 시작합니다. 계좌 화면 상단의 **API 키 다시 연결**을 열고 **가상 키 예시**에서 **잘못된 가상 키**를 선택한 뒤 **새 키 확인하고 연결**을 누르면 오류 안내가 표시됩니다. **취소**를 눌러 기존 연결과 저장한 종목·비중을 확인하거나, 같은 창에서 **성공하는 가상 키**를 선택해 다시 시도할 수 있습니다.
 
+[기존 키 인증 실패 체험](https://ingunbi.github.io/rebalancing-tool/demo.html?reconnect=1&invalid-key=1#us)에서 계좌를 선택하면 잔고 조회가 실패하고 재연결 창이 자동으로 열립니다. **성공하는 가상 키**로 다시 연결하면 잔고와 저장한 목표를 확인할 수 있습니다. 직접 바꾼 종목·비중으로 확인하려면 재연결 체험에서 설정을 저장한 뒤 **기존 가상 키 무효화**를 누르세요.
+
 ## 원하는 비중으로 비교
 
 [29초 작동 영상](https://ingunbi.github.io/rebalancing-tool/#walkthrough)에서 비중을 바꾸고 주문 계획을 확인하는 과정을 볼 수 있습니다.

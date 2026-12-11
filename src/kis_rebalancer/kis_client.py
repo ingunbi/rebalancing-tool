@@ -23,12 +23,18 @@ MIN_INTERVAL = {"real": 0.07, "mock": 0.55}
 
 RATE_LIMIT_CODES = {"EGW00201"}  # 초당 거래건수 초과
 TOKEN_EXPIRED_CODES = {"EGW00123", "EGW00121"}  # 기간 만료 / 유효하지 않은 토큰
+# KIS Developers EGW 표의 App Key 및 개인 App Secret 거부 코드.
+INVALID_APP_CREDENTIAL_CODES = {"EGW00103", "EGW00105", "EGW00304"}
 
 
 class KISError(RuntimeError):
     def __init__(self, msg_cd: str, msg: str, tr_id: str = ""):
         self.msg_cd, self.msg, self.tr_id = msg_cd, msg, tr_id
         super().__init__(f"[{msg_cd}] {msg}" + (f" (tr_id={tr_id})" if tr_id else ""))
+
+    @property
+    def invalid_app_credentials(self) -> bool:
+        return self.msg_cd in INVALID_APP_CREDENTIAL_CODES
 
 
 class KISClient:
@@ -72,7 +78,9 @@ class KISClient:
         )
         data = _json(resp)
         if "access_token" not in data:
-            raise KISError(data.get("error_code", str(resp.status_code)), data.get("error_description", resp.text[:200]), "tokenP")
+            code = str(data.get("error_code") or data.get("msg_cd") or resp.status_code)
+            message = data.get("error_description") or data.get("msg1") or resp.text[:200]
+            raise KISError(code, message, "tokenP")
         expires_raw = data.get("access_token_token_expired")
         try:
             expires = datetime.strptime(expires_raw, "%Y-%m-%d %H:%M:%S")

@@ -115,6 +115,32 @@ def test_legacy_token_remains_available_but_cannot_verify_a_rotated_secret(tmp_p
     assert KISClient(creds(), token_dir=tmp_path).token() == "OLD_TOKEN"
 
 
+@pytest.mark.parametrize(("field", "code", "invalid"), [
+    ("error_code", "EGW00103", True),
+    ("error_code", "EGW00105", True),
+    ("msg_cd", "EGW00304", True),
+    ("error_code", "EGW00101", False),
+    ("error_code", "EGW00102", False),
+    ("error_code", "EGW00104", False),
+    ("error_code", "EGW00121", False),
+    ("error_code", "EGW00123", False),
+    ("error_code", "EGW00133", False),
+    ("msg_cd", "EGW00201", False),
+    ("msg_cd", "EGW00206", False),
+    ("msg_cd", "503", False),
+])
+def test_token_response_classifies_only_explicit_key_rejections(tmp_path, field, code, invalid):
+    session = FakeSession(lambda *args: None)
+    session.post = lambda *args, **kwargs: Resp({field: code}, status=403)
+    client = KISClient(creds(), token_dir=tmp_path, session=session)
+    with pytest.raises(KISError) as exc:
+        client.token(force=True)
+    assert exc.value.tr_id == "tokenP"
+    assert exc.value.msg_cd == code
+    assert exc.value.invalid_app_credentials is invalid
+    assert not list(tmp_path.iterdir())
+
+
 def test_token_reissued_when_expired(tmp_path):
     seen = {"n": 0}
 

@@ -26,6 +26,7 @@ DEMO_BANNER = """    <div class="callout" style="display:flex; flex-wrap:wrap; a
       <div style="display:flex; flex-wrap:wrap; gap:8px">
         <a id="browser-demo-setup-link" class="btn small" href="?setup=1#us">최초 계좌 연결 체험</a>
         <a id="browser-demo-reconnect-link" class="btn small" href="?reconnect=1#us">API 키 재연결 체험</a>
+        <button id="browser-demo-invalidate-key" class="btn small" type="button" hidden>기존 가상 키 무효화</button>
       </div>
       <noscript>이 데모를 실행하려면 JavaScript를 켜 주세요.</noscript>
     </div>"""
@@ -126,8 +127,10 @@ def build(output: Path, *, site: bool = False) -> None:
     asset_paths = set(re.findall(r'(?:href|src)="(/[a-z-]+\.(?:js|css))"', html))
     for asset in sorted(asset_paths):
         name = asset.removeprefix("/")
-        shutil.copyfile(static / name, output / name)
-        html = html.replace(f'"{asset}"', f'"./{name}"')
+        content = (static / name).read_bytes()
+        (output / name).write_bytes(content)
+        version = hashlib.sha256(content).hexdigest()[:12]
+        html = html.replace(f'"{asset}"', f'"./{name}?v={version}"')
     html = html.replace('<title>Balance · 자산 관리</title>', '<title>Balance · 공개 데모</title>')
     demo_script = (DEMO / "browser-demo.js").read_bytes()
     demo_script_version = hashlib.sha256(demo_script).hexdigest()[:12]

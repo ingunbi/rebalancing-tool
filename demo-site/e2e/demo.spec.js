@@ -517,3 +517,71 @@ test('demo rejects invalid keys and reconnects without changing saved targets on
   expect(await storedPreferences()).toEqual(ordinaryPreferences);
   expect(unexpectedRequests).toEqual([]);
 });
+
+test('demo opens reconnection automatically when the existing key is rejected in each account', async ({ page, baseURL }) => {
+  const unexpectedRequests = await openDemo(page, baseURL, 'us');
+  const dialog = page.getByRole('dialog', { name: 'API 키 다시 연결' });
+  const triggerMessage = dialog.locator('#reconnect-trigger-message');
+  const authFailure = '한투 인증에 실패했습니다. 새 App Key와 App Secret으로 다시 연결해 주세요.';
+  const usEditor = page.locator('#preferences-form');
+  const usWeight = usEditor.getByLabel('SPYM 목표 비중 (%)', { exact: true });
+  const navigate = view => page.locator(`.nav-link[data-view="${view}"]`).click();
+
+  await expect(page.locator('#plan-view')).toBeVisible();
+  await expect(dialog).toBeHidden();
+  await usWeight.fill('47');
+  await usEditor.getByRole('button', { name: '저장하고 다시 비교', exact: true }).click();
+  await expect(usEditor.locator('#editor-message')).toHaveText('설정을 저장하고 다시 비교했습니다.');
+  const savedUsTargets = await page.evaluate(() => localStorage.getItem('balance.public-demo.us-preferences.v1'));
+  expect(savedUsTargets).toBeTruthy();
+
+  await page.goto('/demo.html?reconnect=1&invalid-key=1#us');
+  for (const view of ['us', 'domestic', 'isa', 'pension', 'irp']) {
+    await test.step(view, async () => {
+      const us = view === 'us';
+      if (!us) await navigate(view);
+      const refresh = page.locator(us ? '#refresh' : '#account-refresh');
+      const balanceError = page.locator(us ? '#alert' : '#account-error');
+
+      await expect(dialog).toBeVisible({ timeout: 45_000 });
+      await expect(triggerMessage).toHaveText(authFailure);
+      await expect(triggerMessage).toBeVisible();
+      await expect(dialog.locator('#reconnect-account')).toContainText('데모 계좌');
+
+      await dialog.getByRole('button', { name: '취소', exact: true }).click();
+      await expect(balanceError).toContainText(authFailure);
+      await expect(balanceError).toBeVisible();
+      await expect(dialog).toBeHidden();
+      await refresh.click();
+      await expect(dialog).toBeVisible();
+      await expect(triggerMessage).toBeVisible();
+
+      await dialog.getByRole('combobox', { name: '가상 키 예시', exact: true })
+        .selectOption({ label: '성공하는 가상 키' });
+      await dialog.getByRole('button', { name: '새 키 확인하고 연결', exact: true }).click();
+      await expect(page.locator('#reconnect-notice')).toContainText('API 키를 다시 연결했습니다.');
+      await expect(page.locator(us ? '#plan-view' : '#account-data')).toBeVisible();
+      await expect(balanceError).toBeHidden();
+      await expect(dialog).toBeHidden();
+    });
+  }
+
+  await navigate('us');
+  await usWeight.fill('48');
+  await usEditor.getByRole('button', { name: '저장하고 다시 비교', exact: true }).click();
+  await expect(usEditor.locator('#editor-message')).toHaveText('설정을 저장하고 다시 비교했습니다.');
+  await page.getByRole('button', { name: '기존 가상 키 무효화' }).click();
+  await expect(dialog).toBeVisible();
+  await expect(triggerMessage).toHaveText(authFailure);
+  await dialog.getByRole('button', { name: '새 키 확인하고 연결', exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.locator('#reconnect-notice')).toContainText('API 키를 다시 연결했습니다.');
+  await expect(usWeight).toHaveValue('48');
+
+  await page.goto('/demo.html#us');
+  await expect(page.locator('#plan-view')).toBeVisible({ timeout: 45_000 });
+  await expect(usWeight).toHaveValue('47');
+  await expect(dialog).toBeHidden();
+  expect(await page.evaluate(() => localStorage.getItem('balance.public-demo.us-preferences.v1'))).toBe(savedUsTargets);
+  expect(unexpectedRequests).toEqual([]);
+});

@@ -712,9 +712,18 @@ class WebApp:
                 return {**snapshot, "can_connect": True,
                         "setup_message": "계좌번호와 이 계좌에 발급된 App Key, App Secret을 입력해 주세요."}
             return snapshot
+        except KISError as exc:
+            if exc.invalid_app_credentials:
+                raise self._balance_credentials_error() from exc
+            raise
         except requests.RequestException as exc:
             # 네트워크 예외 문자열에는 계좌 쿼리가 포함될 수 있어 화면에 그대로 노출하지 않습니다.
             raise HttpError(502, "계좌 잔고를 조회하지 못했습니다. 연결 상태를 확인하고 다시 조회하세요.", "account_connection") from exc
+
+    @staticmethod
+    def _balance_credentials_error() -> HttpError:
+        return HttpError(502, "한투 인증에 실패했습니다. 새 App Key와 App Secret으로 다시 연결해 주세요.",
+                         "kis_credentials_invalid")
 
     def overview(self) -> dict:
         """계좌별 읽기 전용 잔고와 환산 총액을 조회합니다."""
@@ -1000,8 +1009,14 @@ class WebApp:
         chosen = preferences.resolve(self.targets_path, targets, overrides or {})
         settings = chosen.apply_settings(settings)
         broker = self.broker_factory(settings)
-        plan = make_plan(broker, chosen.apply(targets), settings, allow_sell=not no_sell,
-                         cash_usage=chosen.cash_usage, buy_limit=chosen.buy_limit, price_mode=chosen.price_mode)
+        try:
+            # make_plan은 시세 오류를 자체 처리하므로 KISError는 잔고 조회 단계에서 전달됩니다.
+            plan = make_plan(broker, chosen.apply(targets), settings, allow_sell=not no_sell,
+                             cash_usage=chosen.cash_usage, buy_limit=chosen.buy_limit, price_mode=chosen.price_mode)
+        except KISError as exc:
+            if exc.invalid_app_credentials:
+                raise self._balance_credentials_error() from exc
+            raise
         rec = PlanRecord(secrets.token_hex(8), plan, settings, broker, self.clock(), not no_sell, chosen.to_json())
         blocking = blocking_orders(broker, plan) if plan.has_trades and not plan.simulation else []
         self.latest = rec

@@ -728,10 +728,11 @@
     </section>
   </main>
 
-  <dialog id="reconnect-dialog" aria-labelledby="reconnect-title" aria-describedby="reconnect-account">
+  <dialog id="reconnect-dialog" aria-labelledby="reconnect-title" aria-describedby="reconnect-account reconnect-trigger-message">
     <form id="account-reconnect" class="modal" method="dialog" autocomplete="off">
       <h2 id="reconnect-title">API 키 다시 연결</h2>
       <p id="reconnect-account" class="confirm-summary"></p>
+      <p id="reconnect-trigger-message" class="callout danger" hidden></p>
       <p id="reconnect-shared" class="callout info" hidden></p>
       <label class="editor-field" for="reconnect-key"><span>새 App Key</span>
         <input id="reconnect-key" class="input" type="password" maxlength="512" autocomplete="new-password" spellcheck="false" required>

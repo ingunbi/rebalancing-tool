@@ -39,6 +39,7 @@ const state = {
   accountReady: {},
   connectionInfo: null,
   connectionRequest: 0,
+  reconnectPrompt: null,
   reconnecting: false,
   home: null,
   homeAt: 0,
@@ -163,6 +164,7 @@ function setViewFromHash() {
   const switched = view !== state.view;
   if (switched) {
     if (state.view !== "home") clearAccountConnection(state.view);
+    state.reconnectPrompt = null;
     dismissReconnect();
     showReconnectNotice("");
   }
@@ -504,6 +506,7 @@ async function loadReconnectInfo(kind) {
     state.connectionInfo = { ...info, kind };
     updateReconnectActions();
     if (info.account && !info.can_reconnect && info.reconnect_reason) showReconnectNotice(info.reconnect_reason);
+    openPendingReconnect();
   } catch (_) {
     // This control can be unavailable independently of the balance request.
   }
@@ -522,10 +525,32 @@ function dismissReconnect() {
 function openReconnect(event) {
   const info = state.connectionInfo;
   if (event.currentTarget.disabled || !info?.can_reconnect || info.kind !== state.view) return;
+  showReconnectDialog(info);
+}
+
+function requestReconnectAfterBalanceFailure(kind, error) {
+  if (error?.code !== "kis_credentials_invalid" || state.view !== kind) return;
+  state.reconnectPrompt = { kind, message: error.message };
+  openPendingReconnect();
+}
+
+function openPendingReconnect() {
+  const prompt = state.reconnectPrompt;
+  const info = state.connectionInfo;
+  if (!prompt || prompt.kind !== state.view || info?.kind !== prompt.kind) return;
+  state.reconnectPrompt = null;
+  const trigger = $(info.kind === "us" ? "us-reconnect-open" : "account-reconnect-open");
+  if (!info.can_reconnect || trigger.disabled || document.querySelector("dialog[open]")) return;
+  showReconnectDialog(info, prompt.message);
+}
+
+function showReconnectDialog(info, reason = "") {
   const form = $("account-reconnect");
   clearReconnectFields();
   $("reconnect-error").hidden = true;
   $("reconnect-error").textContent = "";
+  $("reconnect-trigger-message").textContent = reason;
+  $("reconnect-trigger-message").hidden = !reason;
   $("reconnect-account").textContent = [homeTitles[info.kind], info.account].filter(Boolean).join(" · ");
   const shared = homeTitles[info.shared_with];
   $("reconnect-shared").textContent = shared ? `${shared}도 같은 API 키를 사용합니다.` : "";
@@ -696,6 +721,7 @@ async function loadAccount(kind, force = false) {
       $("account-empty").hidden = true;
       $("account-refresh").hidden = false;
       $("account-meta").textContent = "조회 실패 · 새로고침으로 다시 확인하세요";
+      requestReconnectAfterBalanceFailure(kind, e);
     }
   } finally {
     if (state.view === kind && request === state.accountRequest) {
@@ -1169,6 +1195,7 @@ async function loadPlan() {
   const btn = $("refresh");
   btn.disabled = true;
   btn.textContent = "계산 중…";
+  let balanceError;
   try {
     const p = await api("POST", "/api/plan", { no_sell: $("no-sell").checked, ...draft });
     if (request !== state.planRequest) return;
@@ -1182,6 +1209,7 @@ async function loadPlan() {
     if (request !== state.planRequest) return;
     state.planAt = 0;
     showAlert(e.message);
+    balanceError = e;
     if (e.data?.execution) restoreExecution(e.data.execution);
   } finally {
     if (request === state.planRequest) {
@@ -1191,6 +1219,7 @@ async function loadPlan() {
       btn.textContent = "다시 계산";
       updateEditor();
       updateActionBar();
+      requestReconnectAfterBalanceFailure("us", balanceError);
     }
   }
 }

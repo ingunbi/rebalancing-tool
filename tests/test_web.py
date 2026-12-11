@@ -12,6 +12,7 @@ from kis_rebalancer import cli, kis, web
 from kis_rebalancer.config import ConfigError, Credentials, load_targets
 from kis_rebalancer.demo import DemoBroker, _Order
 from kis_rebalancer.engine import make_plan
+from kis_rebalancer.kis_client import KISError
 from kis_rebalancer.models import Side
 
 HOST = "127.0.0.1:8765"
@@ -118,6 +119,17 @@ def test_status_and_plan(env):
     assert iau["side"] == "sell" and iau["trade_qty"] < 0
     assert [x["symbol"] for x in p["ignored"]] == ["AAPL"]  # 목표에 없는 종목
     assert p["blocking_orders"] == []
+
+
+def test_reconnect_signal_is_limited_to_balance_lookup(env, monkeypatch):
+    app, broker, *_ = env
+
+    def rejected_orders():
+        raise KISError("EGW00103", "synthetic authentication failure during order lookup")
+
+    monkeypatch.setattr(broker, "open_orders", rejected_orders)
+    status, response = call(app, "POST", "/api/plan", {})
+    assert status == 502 and response["code"] == "kis"
 
 
 def test_setup_error_is_reported(tmp_path):

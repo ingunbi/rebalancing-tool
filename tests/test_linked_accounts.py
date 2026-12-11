@@ -11,6 +11,7 @@ from kis_rebalancer import config, kr_orders, web
 from kis_rebalancer.domestic import (
     BALANCE_PATH, PENSION_BALANCE_PATH, PENSION_BALANCE_TR, AccountProvider, PensionBalanceReader,
 )
+from kis_rebalancer.kis import KISOverseasBroker
 from kis_rebalancer.kis_client import KISError
 from kis_rebalancer.web_auth import COOKIE_NAME, PasswordAuth, hash_password
 
@@ -190,6 +191,46 @@ def reconnect_app(tmp_path, provider):
     headers = {"Host": HOST, "Origin": f"http://{HOST}", "X-Rebalancer-Token": "test",
                "Cookie": f"{COOKIE_NAME}={auth.login('test password')}"}
     return app, headers
+
+
+@pytest.mark.parametrize(("kind", "upstream_code"), [
+    ("us", "EGW00103"),
+    ("domestic", "EGW00105"),
+    ("isa", "EGW00304"),
+    ("pension", "EGW00103"),
+    ("irp", "EGW00105"),
+])
+def test_balance_key_rejection_is_reported_without_changing_link_or_targets(tmp_path, kind, upstream_code):
+    path = write_env(tmp_path, {"KIS_ENV": "real"}, DOMESTIC, ISA, PENSION, IRP)
+    provider, clients = provider_with(path, [KISError(upstream_code, "SYNTHETIC UPSTREAM SECRET", "tokenP")])
+    app, headers = reconnect_app(tmp_path, provider)
+    app.targets_path.write_text("targets:\n  - {symbol: SPYM, weight: 0.30}\n", encoding="utf-8")
+    targets, _ = config.load_targets(app.targets_path)
+    web.preferences.save(app.targets_path, web.preferences.defaults(targets))
+    shared = web.shared_settings.path_for(app.targets_path)
+    shared.write_bytes(b"{}")
+    state_files = (path, app.targets_path, web.preferences.path_for(app.targets_path), shared)
+    before = {file: file.read_bytes() for file in state_files}
+    metadata_path = f"/api/accounts/{kind}/connection"
+    connection = app.handle("GET", metadata_path, headers).body
+
+    if kind == "us":
+        creds = provider.account_connection(kind).credentials
+        app.broker_factory = lambda settings: KISOverseasBroker(
+            creds, cash_source=settings.cash_source, client=provider.client_factory(creds),
+        )
+        response = app.handle("POST", "/api/plan", headers, b"{}")
+    else:
+        response = app.handle("GET", f"/api/accounts/{kind}", headers)
+
+    assert response.status == 502
+    result = json.loads(response.body)
+    assert result["code"] == "kis_credentials_invalid"
+    assert result["error"] == "한투 인증에 실패했습니다. 새 App Key와 App Secret으로 다시 연결해 주세요."
+    assert b"SYNTHETIC UPSTREAM SECRET" not in response.body
+    assert len(clients) == 1 and len(clients[0].calls) == 1
+    assert app.handle("GET", metadata_path, headers).body == connection
+    assert all(file.read_bytes() == contents for file, contents in before.items())
 
 
 @pytest.mark.parametrize("kind, prefix, balance_path", [

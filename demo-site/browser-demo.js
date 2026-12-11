@@ -5,9 +5,11 @@
   const pending = new Map();
   const params = new URLSearchParams(location.search);
   const reconnectPreview = params.get("reconnect") === "1";
+  const invalidKeyPreview = reconnectPreview && params.get("invalid-key") === "1";
   const setupPreview = !reconnectPreview && params.get("setup") === "1";
   const isolatedPreview = setupPreview || reconnectPreview;
   const previewProducts = { us: "01", domestic: "01", isa: "01", pension: "22", irp: "29" };
+  const invalidKeys = new Set(invalidKeyPreview ? Object.keys(previewProducts) : []);
   const reconnectSamples = {
     success: { app_key: "DEMO_RECONNECTED_APP_KEY", app_secret: "DEMO_RECONNECTED_APP_SECRET" },
     failure: { app_key: "DEMO_RECONNECT_INVALID_APP_KEY", app_secret: "DEMO_RECONNECT_INVALID_APP_SECRET" },
@@ -165,8 +167,19 @@
     }
   }
 
+  function invalidKeyResponse() {
+    return jsonResponse({
+      code: "kis_credentials_invalid",
+      error: "한투 인증에 실패했습니다. 새 App Key와 App Secret으로 다시 연결해 주세요.",
+    }, 502);
+  }
+
   async function previewRequest(path, options) {
     const method = options.method || "GET";
+    if (method === "POST") {
+      const balanceKind = path === "/api/plan" ? "us" : /^\/api\/([a-z]+)\/compare$/.exec(path)?.[1];
+      if (invalidKeys.has(balanceKind)) return invalidKeyResponse();
+    }
     const match = /^\/api\/accounts\/([a-z]+)(?:\/(connect|connection|reconnect))?$/.exec(path);
     if (match && Object.hasOwn(previewProducts, match[1])) {
       const [, kind, action] = match;
@@ -182,12 +195,16 @@
         if (!acceptsReconnectSample(options.body)) {
           return jsonResponse({ error: "가상 인증에 실패했습니다. 기존 연결과 저장한 종목·비중은 유지됩니다." }, 400);
         }
+        invalidKeys.delete(kind);
         return jsonResponse({ account: "데모 계좌" });
       }
       if (method === "GET" && action === "connection") {
         return jsonResponse({ can_reconnect: linked, account: linked ? "데모 계좌" : null, shared_with: null });
       }
-      if (method === "GET" && !action && !linked) return jsonResponse(unlinkedPreview(kind));
+      if (method === "GET" && !action) {
+        if (!linked) return jsonResponse(unlinkedPreview(kind));
+        if (invalidKeys.has(kind)) return invalidKeyResponse();
+      }
     }
     if (setupPreview && method === "GET" && path === "/api/status" && !linkedInPreview.has("us")) {
       return jsonResponse({ setup_error: setupText, can_connect: true });
@@ -260,6 +277,7 @@
         const target = new URL(location.href);
         target.searchParams.delete("setup");
         target.searchParams.delete("reconnect");
+        target.searchParams.delete("invalid-key");
         if (!active) target.searchParams.set(kind, "1");
         link.href = target.href;
       };
@@ -269,6 +287,21 @@
     }
     bindPreviewLink("setup", setupPreview);
     bindPreviewLink("reconnect", reconnectPreview);
+    const simulateInvalidKey = document.getElementById("browser-demo-invalidate-key");
+    if (reconnectPreview) {
+      const updateVisibility = () => {
+        simulateInvalidKey.hidden = !Object.hasOwn(previewProducts, document.body.dataset.view);
+      };
+      updateVisibility();
+      window.addEventListener("hashchange", updateVisibility);
+      simulateInvalidKey.addEventListener("click", () => {
+        const kind = document.body.dataset.view;
+        const refresh = document.getElementById(kind === "us" ? "refresh" : "account-refresh");
+        if (refresh.hidden || refresh.disabled) return;
+        invalidKeys.add(kind);
+        refresh.click();
+      });
+    }
     if (isolatedPreview) {
       reset.textContent = reconnectPreview ? "재연결 체험 다시 시작" : "연결 체험 다시 시작";
       reset.addEventListener("click", () => {
