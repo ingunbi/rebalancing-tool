@@ -427,6 +427,23 @@ test('both currency editors show the cash remainder and flag excess weights', as
   assert.equal(element('compare-preferences').disabled, true);
 });
 
+test('saved weights get a confirmation even if the following comparison fails', async () => {
+  const preferences = plan().preferences;
+  for (const comparisonSucceeds of [true, false]) {
+    const {subject, element, calls, responses} = await app({'/api/preferences': preferences});
+    responses.push(comparisonSucceeds
+      ? {body:plan('saved-plan')}
+      : {status:502, body:{error:'Price lookup failed'}});
+    await element('save-preferences').events.click();
+    assert.equal(calls.filter(call => call.path === '/api/preferences' && call.method === 'POST').length, 1);
+    assert.equal(subject.state.savedPreferences.weights.AAA, '100');
+    assert.match(element('editor-message').textContent,
+      comparisonSucceeds ? /설정을 저장하고 다시 비교했습니다/ : /설정은 저장했습니다/);
+    if (!comparisonSucceeds) assert.equal(element('execute').disabled, true);
+    assert.ok(calls.every(call => !call.path.startsWith('/api/execute')));
+  }
+});
+
 test('a server conflict restores an unresolved execution and keeps controls locked', async () => {
   const {subject, element, responses, calls} = await app();
   responses.push({status:409, body:{code:'busy', error:'Review the previous execution', execution:{

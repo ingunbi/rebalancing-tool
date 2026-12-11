@@ -692,6 +692,7 @@ async function savePreferences() {
   state.loading = true;
   state.dirty = true;
   state.planAt = 0;
+  let saveMessage;
   updateEditor("설정을 저장하는 중…");
   updateActionBar();
   try {
@@ -699,12 +700,15 @@ async function savePreferences() {
     state.savedPreferences = preferencesOnly(saved);
     state.loading = false;
     await loadPlan();
+    saveMessage = state.planAt
+      ? "설정을 저장하고 다시 비교했습니다."
+      : "설정은 저장했습니다. 비교 오류를 확인해 주세요.";
   } catch (e) {
     showAlert(e.message);
     if (e.data?.execution) restoreExecution(e.data.execution);
   } finally {
     state.loading = false;
-    updateEditor();
+    updateEditor(saveMessage);
     updateActionBar();
   }
 }
