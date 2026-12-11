@@ -195,24 +195,36 @@
             <details id="us-advanced" class="advanced-settings">
               <summary>추가 설정</summary>
               <div class="advanced-content">
-                <label class="switch" title="보유 종목을 매도하지 않고, 주문 가능한 현금으로 매수만 합니다.">
-                  <input id="no-sell" type="checkbox">
-                  <span class="switch-track"><span class="switch-thumb"></span></span>
-                  <span>매도 없이 매수만</span>
-                </label>
-                <div class="advanced-actions">
-                  <button id="us-target-add" class="btn small" type="button" aria-controls="us-target-entry" aria-expanded="false">+ 종목 추가</button>
-                </div>
-                <p id="us-target-help" class="us-target-help">목표 종목은 최대 30개까지 추가할 수 있습니다.<span id="us-demo-ticker-help" hidden> 데모에서는 QQQ, VOO, GLD를 추가해 볼 수 있습니다.</span></p>
-                <div id="us-target-editors" class="target-editors"></div>
-                <div id="us-target-entry" class="target-editor" hidden>
-                  <label class="editor-field" for="us-target-symbol"><span>미국주식 티커</span>
-                    <input id="us-target-symbol" class="input" type="text" maxlength="15" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="예: QQQ" aria-describedby="us-target-help us-target-status">
-                  </label>
-                  <button id="us-target-confirm" class="btn small" type="button">추가</button>
-                </div>
-                <p id="us-target-status" class="us-target-status" role="status"></p>
-                <p class="us-target-help">목표에서 삭제한 보유 종목은 미관리 종목 설정에 따라 계산에서 제외되거나 매도 계획에 포함됩니다.</p>
+                <section class="advanced-section" aria-labelledby="us-target-heading">
+                  <h3 id="us-target-heading">목표 종목</h3>
+                  <div class="advanced-actions">
+                    <button id="us-target-defaults" class="btn small" type="button">기본 종목·비중 불러오기</button>
+                    <button id="us-target-add" class="btn small" type="button" aria-controls="us-target-entry" aria-expanded="false">+ 종목 추가</button>
+                  </div>
+                  <div id="us-target-editors" class="target-editors"></div>
+                  <div id="us-target-entry" class="target-editor" hidden>
+                    <label class="editor-field" for="us-target-symbol"><span>미국주식 티커</span>
+                      <input id="us-target-symbol" class="input" type="text" maxlength="15" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="예: QQQ" aria-describedby="us-target-help us-target-status">
+                    </label>
+                    <label class="editor-field"><span>종목명</span>
+                      <input class="input" type="text" placeholder="—" readonly>
+                    </label>
+                    <button id="us-target-confirm" class="btn small" type="button">추가</button>
+                  </div>
+                  <p id="us-target-status" class="target-status" role="status"></p>
+                  <p id="us-target-help" class="target-help">목표에서 삭제한 보유 종목은 미관리 종목 설정에 따라 계산에서 제외되거나 매도 계획에 포함됩니다.<span id="us-demo-ticker-help" hidden> 데모에서는 QQQ, VOO, GLD를 추가해 볼 수 있습니다.</span></p>
+                </section>
+                <section class="advanced-section" aria-labelledby="us-comparison-heading">
+                  <h3 id="us-comparison-heading">비교 옵션</h3>
+                  <div class="editor-field advanced-option">
+                    <span>매매 방식</span>
+                    <label class="switch" title="보유 종목을 매도하지 않고, 주문 가능한 현금으로 매수만 합니다.">
+                      <input id="no-sell" type="checkbox">
+                      <span class="switch-track"><span class="switch-thumb"></span></span>
+                      <span>매도 없이 매수만</span>
+                    </label>
+                  </div>
+                </section>
               </div>
             </details>
             <div id="editor-message" class="editor-message" role="status" aria-live="polite"></div>
@@ -429,14 +441,36 @@
                 <div id="irp-deposit-note" class="cash-preview" aria-live="polite"></div>
               </div>
               <p class="editor-explanation">총매수 한도에 0을 입력하면 매도대금만 사용합니다. 양수 한도는 예상 수수료를 포함한 매수 합계에 적용됩니다. 가상 비교에서는 입력한 금액을 예수금으로 가정합니다.</p>
-              <details id="irp-advanced" class="advanced-settings"><summary>추가 설정</summary><div class="advanced-content">
-                <label class="editor-field"><span>예상 매매 비용률 (%)</span><input id="irp-fee" type="number" class="input" min="0" max="1" step="0.001" value="0.02"></label>
-                <div class="advanced-actions">
-              <button id="irp-defaults" type="button" class="btn small" hidden>기본 비중으로 되돌리기</button>
-              <button id="irp-add" type="button" class="btn small">+ 종목 추가</button>
+              <details id="irp-advanced" class="advanced-settings">
+                <summary>추가 설정</summary>
+                <div class="advanced-content">
+                  <section class="advanced-section" aria-labelledby="irp-target-heading">
+                    <h3 id="irp-target-heading">목표 종목</h3>
+                    <div class="advanced-actions">
+                      <button id="irp-defaults" class="btn small" type="button" hidden>기본 종목·비중 불러오기</button>
+                      <button id="irp-add" class="btn small" type="button" aria-controls="irp-target-entry" aria-expanded="false">+ 종목 추가</button>
+                    </div>
+                    <div id="irp-target-editors" class="target-editors"></div>
+                    <div id="irp-target-entry" class="target-editor" hidden>
+                      <label class="editor-field" for="irp-target-symbol"><span>종목코드</span>
+                        <input id="irp-target-symbol" class="input" type="text" inputmode="numeric" maxlength="6" autocomplete="off" spellcheck="false" placeholder="예: 069500" aria-describedby="irp-target-help irp-target-status">
+                      </label>
+                      <label class="editor-field" for="irp-target-name"><span>종목명</span>
+                        <input id="irp-target-name" class="input" type="text" maxlength="80" autocomplete="off" placeholder="선택 입력">
+                      </label>
+                      <button id="irp-target-confirm" class="btn small" type="button">추가</button>
+                    </div>
+                    <p id="irp-target-status" class="target-status" role="status"></p>
+                    <p id="irp-target-help" class="target-help">보유 중인 종목은 목표 목록에 포함해야 합니다. 전량 매도 목표로 설정하려면 비중을 0%로 입력하세요.</p>
+                  </section>
+                  <section class="advanced-section" aria-labelledby="irp-comparison-heading">
+                    <h3 id="irp-comparison-heading">비교 옵션</h3>
+                    <label class="editor-field advanced-option"><span>예상 매매 비용률 (%)</span>
+                      <input id="irp-fee" type="number" class="input" min="0" max="1" step="0.001" value="0.02">
+                    </label>
+                  </section>
                 </div>
-                <div id="irp-target-editors" class="target-editors"></div>
-              </div></details>
+              </details>
               <div id="irp-message" class="editor-message" role="status" aria-live="polite"></div>
               <div class="editor-actions"><button id="irp-restore" class="btn" type="button">저장한 설정 불러오기</button><span class="spacer"></span><button id="irp-save" class="btn" type="button">저장하고 다시 비교</button><button class="btn primary" type="submit">이 설정으로 다시 비교</button></div>
             </fieldset></form>

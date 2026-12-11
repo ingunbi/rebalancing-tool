@@ -634,13 +634,42 @@ function usWeightInputs() {
   return [...$("weight-inputs").querySelectorAll("input[data-symbol]")];
 }
 
-function targetStatus(message, invalid = false) {
-  const result = $("us-target-status");
+function targetEditorRow({ fieldLabel, fieldAttrs, nameAttrs, removeLabel, onRemove }) {
+  return h("div", { class: "target-editor" },
+    h("label", { class: "editor-field" }, h("span", {}, fieldLabel),
+      h("input", { type: "text", class: "input", ...fieldAttrs })),
+    h("label", { class: "editor-field" }, h("span", {}, "종목명"),
+      h("input", { type: "text", class: "input", ...nameAttrs })),
+    h("button", { type: "button", class: "btn small", "aria-label": removeLabel, onclick: onRemove }, "삭제"));
+}
+
+function setTargetEntry({ add, entry, symbol, name }, open) {
+  $(entry).hidden = !open;
+  $(add).setAttribute("aria-expanded", String(open));
+  const input = $(symbol);
+  if (open) {
+    input.focus();
+  } else {
+    input.value = "";
+    if (name) $(name).value = "";
+  }
+}
+
+function setTargetStatus({ status, symbol }, message, invalid = false) {
+  const result = $(status);
   result.textContent = message;
   result.classList.toggle("invalid", invalid);
-  const input = $("us-target-symbol");
+  const input = $(symbol);
   if (invalid) input.setAttribute("aria-invalid", "true");
   else input.removeAttribute("aria-invalid");
+}
+
+const usTargetEntry = {
+  add: "us-target-add", entry: "us-target-entry", symbol: "us-target-symbol", status: "us-target-status",
+};
+
+function targetStatus(message, invalid = false) {
+  setTargetStatus(usTargetEntry, message, invalid);
 }
 
 function renderUsTarget(symbol, value) {
@@ -652,39 +681,26 @@ function renderUsTarget(symbol, value) {
     h("span", { class: "percent-input" },
       h("input", { id, type: "number", min: "0", max: "100", step: "any", inputmode: "decimal", value, "data-symbol": symbol, "aria-label": `${symbol} 목표 비중 (%)` }),
       h("span", { "aria-hidden": "true" }, "%")));
-  const details = h("div", { class: "target-editor" },
-    ...[["미국주식 티커", symbol], ["종목명", name || ""]].map(([label, value]) =>
-      h("label", { class: "editor-field" }, h("span", {}, label),
-        h("input", { type: "text", class: "input", readonly: true, value }))),
-    h("button", { type: "button", class: "btn small", "aria-label": `${symbol} 목표 종목 삭제`,
-      onclick: () => {
-        if (state.busy || state.loading || state.execId) return;
-        card.remove();
-        details.remove();
-        targetStatus(`${symbol} 종목을 목표 목록에서 삭제했습니다.`);
-        markEditorChanged();
-        $("us-target-add").focus();
-      } }, "삭제"));
+  const details = targetEditorRow({
+    fieldLabel: "미국주식 티커",
+    fieldAttrs: { readonly: true, value: symbol },
+    nameAttrs: { readonly: true, value: name || "" },
+    removeLabel: `${symbol} 목표 종목 삭제`,
+    onRemove: () => {
+      if (state.busy || state.loading || state.execId) return;
+      card.remove();
+      details.remove();
+      targetStatus(`${symbol} 종목을 목표 목록에서 삭제했습니다.`);
+      markEditorChanged();
+      $(usTargetEntry.add).focus();
+    },
+  });
   return { card, details };
 }
 
-function openUsTargetEntry() {
-  if ($("us-target-add").disabled) return;
-  $("us-target-entry").hidden = false;
-  $("us-target-add").setAttribute("aria-expanded", "true");
-  targetStatus("");
-  $("us-target-symbol").focus();
-}
-
-function closeUsTargetEntry() {
-  $("us-target-entry").hidden = true;
-  $("us-target-add").setAttribute("aria-expanded", "false");
-  $("us-target-symbol").value = "";
-}
-
 function addUsTarget() {
-  if (!state.preferences || $("us-target-entry").hidden || state.busy || state.loading || state.execId) return;
-  const input = $("us-target-symbol");
+  if (!state.preferences || $(usTargetEntry.entry).hidden || state.busy || state.loading || state.execId) return;
+  const input = $(usTargetEntry.symbol);
   const entered = input.value.trim();
   const symbol = entered.toUpperCase();
   const inputs = usWeightInputs();
@@ -700,19 +716,23 @@ function addUsTarget() {
   const { card, details } = renderUsTarget(symbol, "0");
   $("weight-inputs").append(card);
   $("us-target-editors").append(details);
-  closeUsTargetEntry();
+  setTargetEntry(usTargetEntry, false);
   targetStatus(`${symbol} 종목을 추가했습니다. 목표 비중을 입력하세요.`);
   markEditorChanged();
   card.querySelector("input").focus();
 }
 
-function setEditorPreferences(preferences) {
+function setEditorTargets(preferences) {
   state.preferences = preferencesOnly(preferences);
   const rows = targetSymbols(preferences).map(symbol => renderUsTarget(symbol, preferences.weights[symbol]));
   $("weight-inputs").replaceChildren(...rows.map(row => row.card));
   $("us-target-editors").replaceChildren(...rows.map(row => row.details));
-  closeUsTargetEntry();
+  setTargetEntry(usTargetEntry, false);
   targetStatus("");
+}
+
+function setEditorPreferences(preferences) {
+  setEditorTargets(preferences);
   $("cash-mode").value = preferences.cash_usage.mode;
   cashValueInput(preferences.cash_usage.mode).value = preferences.cash_usage.mode === "amount"
     ? groupAmount(preferences.cash_usage.value) : preferences.cash_usage.value;
@@ -749,7 +769,8 @@ function draftPreferences() {
   if (!(limit && Number(limit) === 0) && mode === "amount" && available != null && Number(value) > Number(available))
     throw new Error(`사용 금액은 조회한 현금 ${usd(available)} 이하여야 합니다.`);
   const baseline = state.preferences;
-  const explicitSymbols = baseline?.symbols || (baseline && !sameTargetOrder(symbols, targetSymbols(baseline)));
+  const explicitSymbols = state.savedPreferences?.symbols || baseline?.symbols
+    || (baseline && !sameTargetOrder(symbols, targetSymbols(baseline)));
   return { weights, cash_usage: { mode, value }, buy_limit: limit || null, ...(explicitSymbols ? { symbols } : {}) };
 }
 
@@ -772,7 +793,8 @@ function updateEditor(message) {
   const demo = (state.plan?.env || state.status?.env) === "demo";
   $("us-demo-ticker-help").hidden = !demo;
   const inputs = usWeightInputs();
-  $("us-target-add").disabled = locked || !state.preferences || inputs.length >= US_TARGET_LIMIT;
+  $(usTargetEntry.add).disabled = locked || !state.preferences || inputs.length >= US_TARGET_LIMIT;
+  $("us-target-defaults").disabled = locked || !state.defaultPreferences;
   const sum = inputs.reduce((total, input) => total + (Number(input.value) || 0), 0);
   $("weight-total").textContent = `${sum.toFixed(2)}%`;
   $("target-cash-weight").textContent = sum > 100 + 1e-9
@@ -1945,10 +1967,20 @@ $("pension-connect").addEventListener("submit", connectPension);
 $("home-refresh").addEventListener("click", () => loadHome(true));
 $("home-display-krw").addEventListener("click", () => selectHomeCurrency("KRW"));
 $("home-display-usd").addEventListener("click", () => selectHomeCurrency("USD"));
-$("us-target-add").addEventListener("click", openUsTargetEntry);
+$(usTargetEntry.add).addEventListener("click", () => {
+  if ($(usTargetEntry.add).disabled) return;
+  targetStatus("");
+  setTargetEntry(usTargetEntry, true);
+});
+$("us-target-defaults").addEventListener("click", () => {
+  if ($("us-target-defaults").disabled) return;
+  setEditorTargets(state.defaultPreferences);
+  targetStatus("기본 목표 종목과 비중을 불러왔습니다.");
+  markEditorChanged();
+});
 $("us-target-confirm").addEventListener("click", addUsTarget);
-$("us-target-symbol").addEventListener("input", () => targetStatus(""));
-$("us-target-symbol").addEventListener("keydown", (event) => {
+$(usTargetEntry.symbol).addEventListener("input", () => targetStatus(""));
+$(usTargetEntry.symbol).addEventListener("keydown", (event) => {
   if (event.key !== "Enter" || event.isComposing) return;
   event.preventDefault();
   addUsTarget();

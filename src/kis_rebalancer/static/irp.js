@@ -7,6 +7,10 @@
   const money = n => `${Number(n).toLocaleString('ko-KR', {maximumFractionDigits:0})}원`;
   let account = null, draftKey = '', revision = 0, loading = false, requestId = 0, renderId = 0;
   const names = {domestic:'국내주식',pension:'연금저축',irp:'IRP',isa:'ISA'};
+  const targetLimit = 30;
+  const targetEntry = {
+    add:'irp-add', entry:'irp-target-entry', symbol:'irp-target-symbol', name:'irp-target-name', status:'irp-target-status',
+  };
   const node = (tag, attrs = {}, ...children) => {
     const n = document.createElement(tag);
     Object.entries(attrs).forEach(([k,v]) => k.startsWith('on') ? n.addEventListener(k.slice(2),v) : n.setAttribute(k,v));
@@ -30,35 +34,67 @@
   }
   function addRow(t = {}) {
     const row = node('div', {class:'weight-field'});
-    const field = (label, key, value, type = 'text') => {
-      const input = node('input', {class:'input', type, 'data-field':key, 'aria-label':label, value});
-      if(type === 'number') { input.min='0'; input.max='100'; input.step='0.01'; }
-      else if(key === 'symbol') { input.maxLength=6; input.inputMode='numeric'; }
-      else input.maxLength=80;
-      return node('label', {class:'editor-field'}, node('span', {}, label), input);
-    };
     const code = node('span', {class:'weight-symbol'}, t.symbol || '새 종목');
     const name = node('span', {class:'weight-description',title:t.name || ''}, t.name || '종목 정보를 입력하세요');
     const weight = node('input', {type:'number',min:'0',max:'100',step:'any',inputmode:'decimal',value:t.weight ?? 0,'data-field':'weight','aria-label':`${t.name || t.symbol || '새 종목'} 목표 비중 (%)`});
-    const details = node('div', {class:'target-editor'},
-      field('종목코드', 'symbol', t.symbol || ''), field('종목명', 'name', t.name || ''),
-      node('button', {type:'button', class:'btn small', 'aria-label':'목표 종목 삭제', onclick:()=>{row.remove();details.remove();invalidate();total();}}, '삭제'));
+    const details = targetEditorRow({
+      fieldLabel:'종목코드',
+      fieldAttrs:{'data-field':'symbol', 'aria-label':'종목코드', maxlength:6, inputmode:'numeric', value:t.symbol || ''},
+      nameAttrs:{'data-field':'name', 'aria-label':'종목명', maxlength:80, value:t.name || ''},
+      removeLabel:`${t.symbol || '새 종목'} 목표 종목 삭제`,
+      onRemove:()=>{
+        if (loading || el('irp-fields').disabled) return;
+        row.remove();
+        details.remove();
+        setTargetStatus(targetEntry, `${code.textContent} 종목을 목표 목록에서 삭제했습니다.`);
+        invalidate();
+        total();
+        el(targetEntry.add).focus();
+      },
+    });
     row.targetEditor = details;
     el('irp-target-editors').append(details);
-    details.addEventListener('input',()=>{
-      code.textContent=details.querySelector('[data-field=symbol]').value || '새 종목';
-      name.textContent=details.querySelector('[data-field=name]').value || '종목 정보를 입력하세요';
-      name.title=name.textContent;
+    details.addEventListener('input', ()=>{
+      const symbol = details.querySelector('[data-field=symbol]').value.trim();
+      const description = details.querySelector('[data-field=name]').value.trim();
+      code.textContent = symbol || '새 종목';
+      name.textContent = description || '종목 정보를 입력하세요';
+      name.title = description;
+      weight.setAttribute('aria-label', `${description || code.textContent} 목표 비중 (%)`);
+      details.querySelector('button').setAttribute('aria-label', `${code.textContent} 목표 종목 삭제`);
     });
     row.append(code, name, node('label', {class:'percent-input'},weight,node('span',{'aria-hidden':'true'},'%')));
     el('irp-targets').append(row);
     total();
+    return weight;
+  }
+  function confirmTarget() {
+    if (el(targetEntry.entry).hidden || loading || el('irp-fields').disabled) return;
+    const input = el(targetEntry.symbol);
+    const symbol = input.value.trim();
+    const targets = rows();
+    let error;
+    if (!/^\d{6}$/.test(symbol)) error = '종목코드는 숫자 6자리로 입력해 주세요.';
+    else if (targets.some(target => target.symbol === symbol)) error = `${symbol}은 이미 목표 종목에 있습니다.`;
+    else if (targets.length >= targetLimit) error = `목표 종목은 최대 ${targetLimit}개까지 추가할 수 있습니다.`;
+    if (error) {
+      setTargetStatus(targetEntry, error, true);
+      input.focus();
+      return;
+    }
+    const weight = addRow({symbol, name:el(targetEntry.name).value.trim(), weight:0});
+    setTargetEntry(targetEntry, false);
+    setTargetStatus(targetEntry, `${symbol} 종목을 추가했습니다. 목표 비중을 입력하세요.`);
+    invalidate();
+    weight.focus();
   }
   function rows() {
     return [...el('irp-targets').children].map(row => Object.fromEntries([...row.querySelectorAll('input'),...row.targetEditor.querySelectorAll('input')].map(i=>[i.dataset.field,i.value.trim()])));
   }
   function total() {
-    const value = rows().reduce((s,r)=>s+Number(r.weight),0);
+    const targets = rows();
+    const value = targets.reduce((s,r)=>s+Number(r.weight),0);
+    el(targetEntry.add).disabled = targets.length >= targetLimit;
     el('irp-weight-total').textContent = `${Number.isFinite(value)?value.toFixed(2):'—'}%`;
     el('irp-cash-weight').textContent = Number.isFinite(value) && value <= 100 + 1e-9 ? `${Math.max(0, 100 - value).toFixed(2)}%` : '합계 확인 필요';
   }
@@ -67,24 +103,32 @@
     buy_limit:ungroupAmount(el('irp-buy-limit').value.trim()) || null}; }
   function restore(useDefaults = false) {
     const saved = useDefaults ? null : window.sharedSettings.get(draftKey);
+    setTargetEntry(targetEntry, false);
+    setTargetStatus(targetEntry, '');
     el('irp-targets').replaceChildren();
     el('irp-target-editors').replaceChildren();
-    const targets = Array.isArray(saved?.targets) ? saved.targets.slice(0,30).filter(t=>t&&typeof t==='object') : window.ISA_TARGETS.targets.map(t=>({...t}));
+    const targets = Array.isArray(saved?.targets) ? saved.targets.slice(0,targetLimit).filter(t=>t&&typeof t==='object') : window.ISA_TARGETS.targets.map(t=>({...t}));
     const known = new Set(targets.map(t=>t.symbol));
     (account.holdings || []).forEach(p=>{if(!known.has(p.symbol))targets.push({symbol:p.symbol,name:p.name,weight:0});});
     if (!targets.length) targets.push({});
     targets.forEach(addRow);
-    el('irp-cash-mode').value = ['deposit','amount','simulation'].includes(saved?.cash_mode) ? saved.cash_mode : 'deposit';
-    el('irp-cash').value = groupAmount(saved?.cash ?? 0);
-    el('irp-buy-limit').value = groupAmount(saved?.buy_limit ?? '');
-    el('irp-fee').value = saved?.fee_pct ?? '0.02';
+    if (!useDefaults) {
+      el('irp-cash-mode').value = ['deposit','amount','simulation'].includes(saved?.cash_mode) ? saved.cash_mode : 'deposit';
+      el('irp-cash').value = groupAmount(saved?.cash ?? 0);
+      el('irp-buy-limit').value = groupAmount(saved?.buy_limit ?? '');
+      el('irp-fee').value = saved?.fee_pct ?? '0.02';
+    }
     controls(); invalidate();
     el('irp-message').textContent = saved ? '서버에 저장한 설정을 불러왔습니다.' : '기본 목표 비중을 적용했습니다. 추가 보유 종목은 0%로 표시합니다.';
   }
   window.renderIrpPlanner = async data => {
     const renderRequest=++renderId;
     root.hidden = !Object.hasOwn(names,data.kind) || !data.configured;
-    if (root.hidden) return;
+    if (root.hidden) {
+      setTargetEntry(targetEntry, false);
+      setTargetStatus(targetEntry, '');
+      return;
+    }
     el('irp-fields').disabled=true;
     try {await window.sharedSettings.ready;} catch(e) {el('irp-message').textContent=e.message;return;}
     if(renderRequest!==renderId)return;
@@ -187,14 +231,34 @@
     if (section.id === 'kr-open-orders') window.krOrderUI?.refreshOpenOrders();
     section.scrollIntoView({behavior:'smooth',block:'start'});
   }));
+  const isTargetEntryInput = target => target === el(targetEntry.symbol) || target === el(targetEntry.name);
   el('irp-defaults').addEventListener('click',()=>restore(true));
   el('irp-form').addEventListener('submit', e=>{e.preventDefault();compare(false);});
   el('irp-form').addEventListener('input', ({target}) => {
+    if (isTargetEntryInput(target)) {
+      setTargetStatus(targetEntry, '');
+      return;
+    }
     if (target === el('irp-cash') || target === el('irp-buy-limit')) formatAmountInput(target);
     invalidate();total();controls();
   });
-  el('irp-form').addEventListener('change',()=>{invalidate();controls();});
-  el('irp-add').addEventListener('click',()=>{if(rows().length<30){addRow();el('irp-advanced').open=true;el('irp-target-editors').lastElementChild.querySelector('input').focus();invalidate();}});
+  el('irp-form').addEventListener('change', ({target}) => {
+    if (isTargetEntryInput(target)) return;
+    invalidate();controls();
+  });
+  el(targetEntry.add).addEventListener('click', ()=>{
+    if (el(targetEntry.add).disabled || loading || el('irp-fields').disabled) return;
+    setTargetStatus(targetEntry, '');
+    setTargetEntry(targetEntry, true);
+  });
+  el('irp-target-confirm').addEventListener('click', confirmTarget);
+  for (const id of [targetEntry.symbol, targetEntry.name]) {
+    el(id).addEventListener('keydown', event => {
+      if (event.key !== 'Enter' || event.isComposing) return;
+      event.preventDefault();
+      confirmTarget();
+    });
+  }
   el('irp-save').addEventListener('click',()=>compare(true));
   el('irp-restore').addEventListener('click',async()=>{
     const key=draftKey;

@@ -109,3 +109,52 @@ test('ISA demo groups whole-won amounts and uses them in the comparison', async 
   await expect(results.locator('#irp-result-basis')).toContainText('입금 예정 금액을 가정한 비교');
   expect(unexpectedRequests).toEqual([]);
 });
+
+test('all five accounts share the advanced editor layout and target actions', async ({ page, baseURL }) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  const unexpectedRequests = await openDemo(page, baseURL, 'us');
+
+  for (const view of ['us', 'domestic', 'isa', 'pension', 'irp']) {
+    await test.step(view, async () => {
+      const nav = page.locator(`.nav-link[data-view="${view}"]`);
+      if (view !== 'us') await nav.click();
+      await expect(nav).toHaveAttribute('aria-current', 'page');
+
+      const us = view === 'us';
+      const prefix = us ? 'us' : 'irp';
+      const advanced = page.locator(`#${prefix}-advanced`);
+      const entry = advanced.locator(`#${prefix}-target-entry`);
+      const rows = advanced.locator('.target-editors > .target-editor');
+      const limit = page.locator(us ? '#buy-limit' : '#irp-buy-limit');
+      await expect(advanced.locator('summary')).toBeVisible();
+      await expect(advanced).not.toHaveAttribute('open', '');
+      await advanced.locator('summary').click();
+      await expect(advanced.getByRole('heading', { level: 3 })).toHaveText(['목표 종목', '비교 옵션']);
+      await expect(advanced.locator('.advanced-actions button')).toHaveText([
+        '기본 종목·비중 불러오기', '+ 종목 추가',
+      ]);
+      await expect(rows.first().locator('.editor-field')).toHaveCount(2);
+
+      await limit.fill('1234');
+      await advanced.getByRole('button', { name: '기본 종목·비중 불러오기' }).click();
+      await expect(limit).toHaveValue('1,234');
+      const count = await rows.count();
+
+      await expect(entry).toBeHidden();
+      await advanced.getByRole('button', { name: '+ 종목 추가', exact: true }).click();
+      await expect(entry).toBeVisible();
+      await expect(entry.locator('.editor-field')).toHaveCount(2);
+      const symbol = entry.locator(`#${prefix}-target-symbol`);
+      await expect(symbol).toBeFocused();
+      await symbol.fill(us ? 'QQQ' : '123456');
+      await entry.getByRole('button', { name: '추가', exact: true }).click();
+      await expect(entry).toBeHidden();
+      await expect(rows).toHaveCount(count + 1);
+      await rows.last().getByRole('button', { name: /삭제/ }).click();
+      await expect(rows).toHaveCount(count);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+    });
+  }
+
+  expect(unexpectedRequests).toEqual([]);
+});

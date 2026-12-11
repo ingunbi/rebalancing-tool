@@ -477,13 +477,51 @@ test('edited US tickers keep the cash draft and require comparison before saving
   assert.ok(calls.every(call => !call.path.startsWith('/api/execute')));
 });
 
+test('restoring the US defaults leaves cash, order rules, and saved tickers intact until comparison', async () => {
+  const {subject, element, responses, calls} = await app();
+  const defaults = {...plan().preferences, weights: {AAA: '70', BBB: '20'}};
+  const saved = {...plan().preferences, symbols: ['QQQ'], weights: {QQQ: '95'}};
+  subject.state.defaultPreferences = defaults;
+  subject.state.savedPreferences = saved;
+  subject.state.plan.preferences = saved;
+  subject.setEditorPreferences(saved);
+  element('cash-value').value = '125.25';
+  element('buy-limit').value = '1,234.50';
+  element('no-sell').checked = true;
+
+  element('us-target-defaults').events.click();
+  const weights = element('weight-inputs').querySelectorAll('input[data-symbol]');
+  assert.deepEqual(weights.map(input => [input.dataset.symbol, input.value]), [['AAA', '70'], ['BBB', '20']]);
+  assert.equal(element('us-target-editors').children.length, 2);
+  assert.equal(element('cash-mode').value, 'amount');
+  assert.equal(element('cash-value').value, '125.25');
+  assert.equal(element('buy-limit').value, '1,234.50');
+  assert.equal(element('no-sell').checked, true);
+  assert.equal(element('save-preferences').disabled, true);
+  assert.equal(element('execute').disabled, true);
+  assert.equal(subject.state.savedPreferences, saved);
+  assert.ok(calls.every(call => call.method === 'GET'));
+
+  const preferences = {symbols: ['AAA', 'BBB'], weights: defaults.weights,
+    cash_usage: {mode: 'amount', value: '125.25'}, buy_limit: '1234.50'};
+  responses.push({body: {...plan('defaults'), preferences, allow_sell: false}});
+  await subject.loadPlan();
+  assert.deepEqual(JSON.parse(calls.findLast(call => call.path === '/api/plan').body),
+    {...preferences, no_sell: true});
+  assert.equal(element('save-preferences').disabled, false);
+  assert.equal(subject.state.savedPreferences, saved);
+  assert.equal(calls.some(call => call.path === '/api/preferences'), false);
+});
+
 test('the US editor locks ticker edits when an execution needs review', async () => {
   const {subject, element} = await app();
+  subject.state.defaultPreferences = subject.state.plan.preferences;
   subject.state.execId = 'active-execution';
   subject.updateEditor();
   const cards = element('weight-inputs');
   assert.equal(element('editor-fields').disabled, true);
   assert.equal(element('us-target-add').disabled, true);
+  assert.equal(element('us-target-defaults').disabled, true);
   element('us-target-symbol').value = 'QQQ';
   element('us-target-add').events.click();
   element('us-target-confirm').events.click();
