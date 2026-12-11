@@ -323,9 +323,6 @@ dialog::backdrop { background: rgba(16, 34, 27, .4); backdrop-filter: blur(3px);
 .editor-message.invalid { color: var(--danger); font-weight: 600; }
 .editor-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
 .editor-actions .btn { min-height: 40px; font-size: 12px; }
-.us-target-help, .us-target-status { margin: 0; color: #526c5d; font-size: 12px; }
-.us-target-status:empty { position: absolute; }
-.us-target-status.invalid { color: var(--danger); }
 #weight-inputs .weight-symbol { overflow-wrap: anywhere; }
 
 /* 계좌별 조회 */
@@ -582,11 +579,17 @@ dialog::backdrop { background: rgba(16, 34, 27, .4); backdrop-filter: blur(3px);
 .advanced-settings { border-top: 1px solid var(--border); padding-top: 12px; margin: 0 0 16px; }
 .advanced-settings > summary { cursor: pointer; color: #526b5b; font-size: 12px; padding: 4px 0; }
 .advanced-content { display: grid; gap: 16px; padding-top: 16px; }
+.advanced-section { display: grid; gap: 12px; min-width: 0; }
+.advanced-section + .advanced-section { padding-top: 16px; border-top: 1px solid var(--border); }
+.advanced-section h3 { margin: 0; font-size: 14px; }
 .advanced-actions { display: flex; flex-wrap: wrap; gap: 9px; }
+.advanced-option .switch { min-height: 42px; }
 .target-editors { display: grid; gap: 12px; }
 .target-editor { display: grid; grid-template-columns: 150px minmax(0,1fr) auto; gap: 12px; align-items: end; }
 .target-editor .input { width: 100%; min-width: 0; }
-@media (min-width: 601px) { #us-target-confirm { grid-column: 3; } }
+.target-help, .target-status { margin: 0; color: #526c5d; font-size: 12px; }
+.target-status:empty { position: absolute; }
+.target-status.invalid { color: var(--danger); }
 #irp-deposit-note { margin-bottom: 0; }
 @media (max-width: 600px) {
   .target-editor { grid-template-columns: minmax(0,1fr); padding-bottom: 12px; border-bottom: 1px solid var(--border); }
