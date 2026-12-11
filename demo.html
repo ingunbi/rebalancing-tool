@@ -184,7 +184,18 @@
         <form id="preferences-form" novalidate>
           <fieldset id="editor-fields">
             <legend class="visually-hidden">리밸런싱 설정</legend>
+            <div class="us-target-add">
+              <div class="us-target-controls">
+                <label class="editor-field" for="us-target-symbol"><span>미국주식 티커</span>
+                  <input id="us-target-symbol" class="input" type="text" maxlength="15" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="예: QQQ" aria-describedby="us-target-help us-target-status">
+                </label>
+                <button id="us-target-add" class="btn" type="button">종목 추가</button>
+              </div>
+              <p id="us-target-help" class="us-target-help">목표 종목은 최대 30개까지 추가할 수 있습니다.<span id="us-demo-ticker-help" hidden> 데모에서는 QQQ, VOO, GLD를 추가해 볼 수 있습니다.</span></p>
+              <p id="us-target-status" class="us-target-status" role="status"></p>
+            </div>
             <div id="weight-inputs" class="weight-inputs"></div>
+            <p class="us-target-help us-target-removal">목표에서 삭제한 보유 종목은 미관리 종목 설정에 따라 계산에서 제외되거나 매도 계획에 포함됩니다.</p>
             <div class="weights-total"><span>종목 비중 합계 <strong id="weight-total">—</strong></span><span>현금 목표 <strong id="target-cash-weight">—</strong></span></div>
             <div class="cash-controls">
               <label class="editor-field" for="cash-mode"><span>현금 사용 방식</span>

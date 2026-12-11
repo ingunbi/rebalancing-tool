@@ -575,6 +575,9 @@ function renderAccount(data) {
 
 // ---------------------------------------------------------------- 비중 · 현금 편집
 
+const US_TARGET_LIMIT = 30;
+const US_TICKER = /^[A-Z][A-Z0-9]*(?:[.-][A-Z0-9]+)*$/i;
+
 function ungroupAmount(value) {
   // Grouping separators belong to the integer part only.
   return String(value).replace(/^[+-]?[\d,]+/, whole => whole.replaceAll(",", ""));
@@ -612,22 +615,85 @@ function cashValueInput(mode) {
 }
 
 
+function targetSymbols(preferences) {
+  return preferences.symbols ?? Object.keys(preferences.weights);
+}
+
+function sameTargetOrder(left, right) {
+  return left.length === right.length && left.every((symbol, i) => symbol === right[i]);
+}
+
 function preferencesOnly(p) {
-  return { weights: { ...p.weights }, cash_usage: { ...p.cash_usage }, buy_limit: p.buy_limit ?? null };
+  return {
+    weights: { ...p.weights }, cash_usage: { ...p.cash_usage }, buy_limit: p.buy_limit ?? null,
+    ...(p.symbols ? { symbols: [...p.symbols] } : {}),
+  };
+}
+
+function usWeightInputs() {
+  return [...$("weight-inputs").querySelectorAll("input[data-symbol]")];
+}
+
+function targetStatus(message, invalid = false) {
+  const result = $("us-target-status");
+  result.textContent = message;
+  result.classList.toggle("invalid", invalid);
+  const input = $("us-target-symbol");
+  if (invalid) input.setAttribute("aria-invalid", "true");
+  else input.removeAttribute("aria-invalid");
+}
+
+function renderUsTarget(symbol, value) {
+  const name = state.plan?.rows.find((row) => row.symbol === symbol)?.label;
+  const id = `target-weight-${symbol}`;
+  const card = h("div", { class: "weight-field" },
+    h("div", { class: "us-weight-heading" },
+      h("label", { class: "weight-symbol", for: id }, symbol),
+      h("button", { type: "button", class: "us-target-remove", "aria-label": `${symbol} 목표 종목 삭제`,
+        onclick: () => removeUsTarget(card, symbol) }, "삭제")),
+    h("span", { class: "weight-description" }, name || "목표 비중"),
+    h("span", { class: "percent-input" },
+      h("input", { id, type: "number", min: "0", max: "100", step: "any", inputmode: "decimal", value, "data-symbol": symbol, "aria-label": `${symbol} 목표 비중 (%)` }),
+      h("span", { "aria-hidden": "true" }, "%")));
+  return card;
+}
+
+function addUsTarget() {
+  if (!state.preferences || state.busy || state.loading || state.execId) return;
+  const input = $("us-target-symbol");
+  const entered = input.value.trim();
+  const symbol = entered.toUpperCase();
+  const inputs = usWeightInputs();
+  let error;
+  if (entered.length > 15 || !US_TICKER.test(entered)) error = "미국주식 티커를 입력해 주세요. 예: QQQ";
+  else if (inputs.some((weight) => weight.dataset.symbol === symbol)) error = `${symbol}은 이미 목표 종목에 있습니다.`;
+  else if (inputs.length >= US_TARGET_LIMIT) error = `목표 종목은 최대 ${US_TARGET_LIMIT}개까지 추가할 수 있습니다.`;
+  if (error) {
+    targetStatus(error, true);
+    input.focus();
+    return;
+  }
+  const card = renderUsTarget(symbol, "0");
+  $("weight-inputs").append(card);
+  input.value = "";
+  targetStatus(`${symbol} 종목을 추가했습니다. 목표 비중을 입력하세요.`);
+  markEditorChanged();
+  card.querySelector("input").focus();
+}
+
+function removeUsTarget(card, symbol) {
+  if (state.busy || state.loading || state.execId) return;
+  card.remove();
+  targetStatus(`${symbol} 종목을 목표 목록에서 삭제했습니다.`);
+  markEditorChanged();
+  $("us-target-symbol").focus();
 }
 
 function setEditorPreferences(preferences) {
   state.preferences = preferencesOnly(preferences);
-  $("weight-inputs").replaceChildren(...Object.entries(preferences.weights).map(([symbol, value], i) => {
-    const name = state.plan?.rows.find((row) => row.symbol === symbol)?.label;
-    const id = `target-weight-${i}`;
-    return h("label", { class: "weight-field", for: id },
-      h("span", { class: "weight-symbol" }, symbol),
-      h("span", { class: "weight-description" }, name || "목표 비중"),
-      h("span", { class: "percent-input" },
-        h("input", { id, type: "number", min: "0", max: "100", step: "any", inputmode: "decimal", value, "data-symbol": symbol, "aria-label": `${symbol} 목표 비중 (%)` }),
-        h("span", { "aria-hidden": "true" }, "%")));
-  }));
+  $("weight-inputs").replaceChildren(...targetSymbols(preferences).map(symbol =>
+    renderUsTarget(symbol, preferences.weights[symbol])));
+  targetStatus("");
   $("cash-mode").value = preferences.cash_usage.mode;
   cashValueInput(preferences.cash_usage.mode).value = preferences.cash_usage.mode === "amount"
     ? groupAmount(preferences.cash_usage.value) : preferences.cash_usage.value;
@@ -636,16 +702,19 @@ function setEditorPreferences(preferences) {
 }
 
 function draftPreferences() {
-  const weights = {};
+  const weights = Object.create(null);
+  const symbols = [];
   let sum = 0;
-  for (const input of $("weight-inputs").querySelectorAll("input[data-symbol]")) {
+  for (const input of usWeightInputs()) {
+    const symbol = input.dataset.symbol;
     const value = input.value.trim();
     if (!value || !Number.isFinite(Number(value)) || Number(value) < 0 || Number(value) > 100)
-      throw new Error(`${input.dataset.symbol} 비중을 0~100%로 입력해 주세요.`);
-    weights[input.dataset.symbol] = value;
+      throw new Error(`${symbol} 비중을 0~100%로 입력해 주세요.`);
+    symbols.push(symbol);
+    weights[symbol] = value;
     sum += Number(value);
   }
-  if (!Object.keys(weights).length) throw new Error("목표 비중을 불러오는 중입니다.");
+  if (!symbols.length) throw new Error("목표 종목을 한 개 이상 추가해 주세요.");
   if (sum > 100 + 1e-9) throw new Error(`비중 합계가 ${sum.toFixed(2)}%입니다. 100% 이하로 맞춰 주세요.`);
   const mode = $("cash-mode").value;
   const cash = $("cash-value").value.trim();
@@ -660,7 +729,17 @@ function draftPreferences() {
   const available = state.plan?.account_cash;
   if (!(limit && Number(limit) === 0) && mode === "amount" && available != null && Number(value) > Number(available))
     throw new Error(`사용 금액은 조회한 현금 ${usd(available)} 이하여야 합니다.`);
-  return { weights, cash_usage: { mode, value }, buy_limit: limit || null };
+  const baseline = state.preferences;
+  const explicitSymbols = baseline?.symbols || (baseline && !sameTargetOrder(symbols, targetSymbols(baseline)));
+  return { weights, cash_usage: { mode, value }, buy_limit: limit || null, ...(explicitSymbols ? { symbols } : {}) };
+}
+
+function needsTargetComparison(draft) {
+  const saved = state.savedPreferences || state.defaultPreferences || state.preferences;
+  const symbols = targetSymbols(draft);
+  if (!saved || sameTargetOrder(symbols, targetSymbols(saved))) return false;
+  const compared = state.plan?.preferences;
+  return !compared || !sameTargetOrder(symbols, targetSymbols(compared));
 }
 
 function updateEditor(message) {
@@ -671,19 +750,25 @@ function updateEditor(message) {
   const mode = $("cash-mode").value;
   $("cash-value-field").hidden = mode === "all";
   $("cash-value-label").textContent = mode === "percent" ? "사용 비율 (%)" : "사용 금액 (USD)";
-  const sum = [...$("weight-inputs").querySelectorAll("input")].reduce((total, input) => total + (Number(input.value) || 0), 0);
+  const demo = (state.plan?.env || state.status?.env) === "demo";
+  $("us-demo-ticker-help").hidden = !demo;
+  const inputs = usWeightInputs();
+  $("us-target-add").disabled = locked || !state.preferences || inputs.length >= US_TARGET_LIMIT;
+  const sum = inputs.reduce((total, input) => total + (Number(input.value) || 0), 0);
   $("weight-total").textContent = `${sum.toFixed(2)}%`;
   $("target-cash-weight").textContent = sum > 100 + 1e-9
     ? "합계 확인 필요" : `${Math.max(0, 100 - sum).toFixed(2)}%`;
   let draft;
   let error;
   try { draft = draftPreferences(); } catch (e) { error = e.message; }
+  const compareTargetsFirst = draft && needsTargetComparison(draft);
   $("compare-preferences").disabled = locked || Boolean(error);
-  $("save-preferences").disabled = locked || Boolean(error);
+  $("save-preferences").disabled = locked || Boolean(error || compareTargetsFirst);
   const el = $("editor-message");
   el.classList.toggle("invalid", Boolean(error));
   el.textContent = message || error || (state.busy || state.execId ? "진행 중이거나 확인이 필요한 주문 기록이 있습니다. 아래 ‘실행 결과 보기’에서 상태를 확인해 주세요."
     : state.loading ? "잔고와 시세로 다시 비교하는 중…"
+    : compareTargetsFirst ? "종목을 변경한 뒤 먼저 비교해 주세요."
     : state.dirty ? "설정이 바뀌었습니다. 다시 비교해야 이 설정으로 주문할 수 있습니다."
     : "비교 결과에 적용된 설정입니다. 저장하면 다음에 열 때도 사용합니다.");
   const available = state.plan?.account_cash;
@@ -727,6 +812,7 @@ async function savePreferences() {
   if (state.busy || state.loading || state.execId) return;
   let draft;
   try { draft = draftPreferences(); } catch (e) { updateEditor(e.message); return; }
+  if (needsTargetComparison(draft)) { updateEditor(); return; }
   state.loading = true;
   state.dirty = true;
   state.planAt = 0;
@@ -1840,6 +1926,13 @@ $("pension-connect").addEventListener("submit", connectPension);
 $("home-refresh").addEventListener("click", () => loadHome(true));
 $("home-display-krw").addEventListener("click", () => selectHomeCurrency("KRW"));
 $("home-display-usd").addEventListener("click", () => selectHomeCurrency("USD"));
+$("us-target-add").addEventListener("click", addUsTarget);
+$("us-target-symbol").addEventListener("input", () => targetStatus(""));
+$("us-target-symbol").addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" || event.isComposing) return;
+  event.preventDefault();
+  addUsTarget();
+});
 $("weight-inputs").addEventListener("input", markEditorChanged);
 $("cash-value").addEventListener("input", event => {
   if ($("cash-mode").value === "amount") formatAmountInput(event.target);
@@ -1862,6 +1955,7 @@ $("preferences-form").addEventListener("submit", (event) => {
 $("save-preferences").addEventListener("click", savePreferences);
 $("reset-preferences").addEventListener("click", () => {
   if (state.busy || state.loading || state.execId) return;
+  $("us-target-symbol").value = "";
   setEditorPreferences(state.savedPreferences || state.defaultPreferences);
   markEditorChanged();
 });
