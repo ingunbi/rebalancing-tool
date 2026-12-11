@@ -4,6 +4,7 @@
   const fetchAsset = window.fetch.bind(window);
   const pending = new Map();
   const resetKey = "balance.public-demo.reset";
+  const usPreferencesKey = "balance.public-demo.us-preferences.v1";
   const token = document.querySelector('meta[name="rebalancer-token"]').content;
   const apiHeaders = { "Content-Type": "application/json", "X-Rebalancer-Token": token };
   const readyText = "공개 데모 · 가상 잔고와 시세로 체험하세요. 모의 주문은 이 탭에서만 처리되며 IRP는 비중을 비교할 수 있습니다.";
@@ -11,7 +12,8 @@
   let failed = false;
   let nextId = 0;
   let startupTimeout;
-  let restore = Promise.resolve(true);
+  let finishStartup;
+  const startup = new Promise(resolve => { finishStartup = resolve; });
   let resetState = null;
 
   try {
@@ -43,10 +45,25 @@
     });
   }
 
+  function readSavedUsPreferences() {
+    try { return JSON.parse(localStorage.getItem(usPreferencesKey)); }
+    catch { return null; }
+  }
+
+  async function rememberUsPreferences(response) {
+    try {
+      const { weights, cash_usage, buy_limit } = await response.clone().json();
+      localStorage.setItem(usPreferencesKey, JSON.stringify({ weights, cash_usage, buy_limit }));
+    } catch {
+      // A browser with storage disabled can still save for the current worker.
+    }
+  }
+
   function clearSavedPlanSettings() {
     let storage;
     try { storage = localStorage; }
     catch { return; }
+    storage.removeItem(usPreferencesKey);
     for (const kind of ["domestic", "isa", "pension", "irp"]) {
       storage.removeItem(`balance.${kind}.draft.v1.demo.데모 계좌`);
     }
@@ -122,7 +139,18 @@
     statusMessage("데모를 열지 못했습니다. 인터넷 연결을 확인한 뒤 페이지를 새로고침해 주세요.");
     for (const resolve of pending.values()) resolve(unavailable());
     pending.clear();
+    finishStartup(false);
   }
+
+  const preferences = resetState?.scope === "defaults"
+    ? null : resetState?.preferences ?? readSavedUsPreferences();
+  const restore = startup.then(async ready => {
+    if (!ready || !preferences) return ready;
+    const response = await demoRequest("/api/preferences", {
+      method: "POST", headers: apiHeaders, body: JSON.stringify(preferences),
+    });
+    return response.ok;
+  });
 
   try {
     worker = new Worker(new URL("./demo-worker.js", document.currentScript.src), { type: "module" });
@@ -132,13 +160,15 @@
       if (data.fatal) return stop();
       if (data.ready) {
         clearTimeout(startupTimeout);
+        finishStartup(true);
         restore.then(restored => {
           if (failed) return;
           const message = resetState?.scope === "defaults"
             ? "가상 잔고와 모의 주문·체결 기록을 초기화하고 목표 비중과 현금 설정을 기본값으로 돌렸습니다."
             : restored ? "가상 잔고와 모의 주문·체결 기록을 초기화했습니다."
               : "가상 잔고와 모의 거래는 초기화됐습니다. 저장한 미국주식 비중을 불러오지 못했습니다.";
-          statusMessage(resetState ? message : readyText, true);
+          statusMessage(resetState ? message : restored ? readyText
+            : "공개 데모 · 저장한 미국주식 설정을 불러오지 못했습니다. 기본 비중을 적용했습니다.", true);
         });
         return;
       }
@@ -147,11 +177,6 @@
       pending.delete(data.id);
       resolve(new Response(data.body, { status: data.status, headers: { "Content-Type": "application/json" } }));
     };
-    if (resetState?.preferences) {
-      restore = demoRequest("/api/preferences", {
-        method: "POST", headers: apiHeaders, body: JSON.stringify(resetState.preferences),
-      }).then(response => response.ok, () => false);
-    }
   } catch {
     stop();
   }
@@ -159,6 +184,12 @@
   // The app uses root-relative API paths. Serve them inside this tab, while leaving static assets to Pages.
   window.fetch = (input, options = {}) => {
     if (typeof input !== "string" || !input.startsWith("/api/")) return fetchAsset(input, options);
-    return restore.then(() => demoRequest(input, options));
+    return restore.then(async () => {
+      const response = await demoRequest(input, options);
+      if (input === "/api/preferences" && options.method === "POST" && response.ok) {
+        await rememberUsPreferences(response);
+      }
+      return response;
+    });
   };
 })();

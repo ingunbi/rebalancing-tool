@@ -2,7 +2,7 @@
 name: 데모 포트폴리오
 targets:
   - {symbol: SPYM, weight: 0.50, exchange: AMEX}
-  - {symbol: IEF, weight: 0.30, exchange: NASD}
-  - {symbol: IAU, weight: 0.10, exchange: AMEX}
+  - {symbol: IEF, weight: 0.25, exchange: NASD}
+  - {symbol: IAU, weight: 0.15, exchange: AMEX}
 settings:
   cash_source: usd

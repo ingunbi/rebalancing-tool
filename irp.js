@@ -39,7 +39,7 @@
     };
     const code = node('span', {class:'weight-symbol'}, t.symbol || '새 종목');
     const name = node('span', {class:'weight-description',title:t.name || ''}, t.name || '종목 정보를 입력하세요');
-    const weight = node('input', {type:'number',min:'0',max:'100',step:'0.01',inputmode:'decimal',value:t.weight ?? 0,'data-field':'weight','aria-label':`${t.name || t.symbol || '새 종목'} 목표 비중 (%)`});
+    const weight = node('input', {type:'number',min:'0',max:'100',step:'any',inputmode:'decimal',value:t.weight ?? 0,'data-field':'weight','aria-label':`${t.name || t.symbol || '새 종목'} 목표 비중 (%)`});
     const details = node('div', {class:'target-editor'},
       field('종목코드', 'symbol', t.symbol || ''), field('종목명', 'name', t.name || ''),
       node('button', {type:'button', class:'btn small', 'aria-label':'목표 종목 삭제', onclick:()=>{row.remove();details.remove();invalidate();total();}}, '삭제'));
@@ -60,7 +60,7 @@
   function total() {
     const value = rows().reduce((s,r)=>s+Number(r.weight),0);
     el('irp-weight-total').textContent = `${Number.isFinite(value)?value.toFixed(2):'—'}%`;
-    el('irp-cash-weight').textContent = Number.isFinite(value)&&value<=100 ? `${(100-value).toFixed(2)}%` : '합계 확인 필요';
+    el('irp-cash-weight').textContent = Number.isFinite(value) && value <= 100 + 1e-9 ? `${Math.max(0, 100 - value).toFixed(2)}%` : '합계 확인 필요';
   }
   function controls() { el('irp-cash-field').hidden = el('irp-cash-mode').value === 'deposit'; }
   function payload() { return {targets:rows(),cash_mode:el('irp-cash-mode').value,cash:el('irp-cash').value,fee_pct:el('irp-fee').value,

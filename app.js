@@ -588,7 +588,7 @@ function setEditorPreferences(preferences) {
       h("span", { class: "weight-symbol" }, symbol),
       h("span", { class: "weight-description" }, name || "목표 비중"),
       h("span", { class: "percent-input" },
-        h("input", { id, type: "number", min: "0", max: "100", step: "0.01", inputmode: "decimal", value, "data-symbol": symbol, "aria-label": `${symbol} 목표 비중 (%)` }),
+        h("input", { id, type: "number", min: "0", max: "100", step: "any", inputmode: "decimal", value, "data-symbol": symbol, "aria-label": `${symbol} 목표 비중 (%)` }),
         h("span", { "aria-hidden": "true" }, "%")));
   }));
   $("cash-mode").value = preferences.cash_usage.mode;
@@ -635,7 +635,8 @@ function updateEditor(message) {
   $("cash-value").max = mode === "percent" ? "100" : "";
   const sum = [...$("weight-inputs").querySelectorAll("input")].reduce((total, input) => total + (Number(input.value) || 0), 0);
   $("weight-total").textContent = `${sum.toFixed(2)}%`;
-  $("target-cash-weight").textContent = `${Math.max(0, 100 - sum).toFixed(2)}%`;
+  $("target-cash-weight").textContent = sum > 100 + 1e-9
+    ? "합계 확인 필요" : `${Math.max(0, 100 - sum).toFixed(2)}%`;
   let draft;
   let error;
   try { draft = draftPreferences(); } catch (e) { error = e.message; }
