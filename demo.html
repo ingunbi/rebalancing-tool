@@ -5,20 +5,25 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="rebalancer-token" content="browser-demo">
   <meta name="login-enabled" content="false">
+  <meta name="account-profiles" content="false">
+  <meta name="account-scope-id" content="">
+  <meta name="account-scope-kind" content="">
+  <meta name="account-scope-name" content="">
   <meta name="color-scheme" content="light">
   <title>Balance · 공개 데모</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./base.css?v=55e0f2e53178">
   <link rel="stylesheet" href="./app.css?v=6839c5ee9a49">
   <script src="./isa-targets.js?v=2a2703cac150" defer></script>
-  <script src="./shared-settings.js?v=589d06407507" defer></script>
-  <script src="./nav-order.js?v=0982d456f170" defer></script>
-  <script src="./irp.js?v=a88ec67c2119" defer></script>
+  <script src="./account-profiles.js?v=abd27e7d040a" defer></script>
+  <script src="./shared-settings.js?v=efb806ecb21f" defer></script>
+  <script src="./nav-order.js?v=0f4142e54a91" defer></script>
+  <script src="./irp.js?v=141523548283" defer></script>
   <script src="./kr-orders.js?v=c198e75d71d8" defer></script>
-  <script src="./app.js?v=385cdc6e989e" defer></script>
-  <script src="./account-performance.js?v=9e4daceb6bb1" defer></script>
+  <script src="./app.js?v=eac00bd996a2" defer></script>
+  <script src="./account-performance.js?v=bb8d9f78b6f0" defer></script>
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; worker-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
-  <script src="./browser-demo.js?v=79e615a67a96"></script>
+  <script src="./browser-demo.js?v=5408fc7c4d07"></script>
 </head>
 <body data-view="home">
   <a class="skip-link" href="#main-content">본문으로 바로 가기</a>
@@ -66,6 +71,7 @@
     <div id="auth-expired" class="callout warn" role="alert" hidden>로그인 시간이 만료되었습니다. <a href="/login">다시 로그인</a>해 주세요. 주문은 자동으로 다시 보내지 않습니다.</div>
     <p id="reconnect-notice" class="callout info" role="status" hidden></p>
     <p id="account-name-notice" class="callout info" role="status" hidden></p>
+    <p id="account-navigation-error" class="callout danger" role="alert" hidden></p>
     <section id="home-view" class="workspace-view" aria-labelledby="home-title">
       <header class="toolbar">
         <div class="toolbar-title">
@@ -123,7 +129,7 @@
           <div id="home-accounts" class="home-accounts"></div>
         </section>
         <div id="home-notice" class="home-notice" role="status" hidden></div>
-        <p id="home-additional-note" class="home-footnote" hidden>홈 합계는 기본 가상 계좌 기준입니다. 추가 가상 계좌의 잔고는 각 계좌 화면에서 확인하세요.</p>
+        <p id="home-additional-note" class="home-footnote" hidden>홈 합계에는 기본 계좌의 자산이 포함됩니다. 추가 계좌의 자산은 각 계좌 화면에서 확인할 수 있습니다.</p>
         <footer class="home-footnote">연결 전인 계좌와 조회하지 못한 자산은 합계에서 제외됩니다. 각 계좌의 상세 화면에서 조회 기준과 보유 종목을 확인할 수 있습니다.</footer>
       </div>
     </section>
@@ -151,12 +157,12 @@
     <section id="setup" class="card setup" hidden>
       <h2>API 키를 먼저 설정해야 합니다</h2>
       <p id="setup-error" class="muted"></p>
-      <ol class="steps-list">
+      <ol id="us-legacy-setup-steps" class="steps-list">
         <li><a href="https://apiportal.koreainvestment.com" target="_blank" rel="noopener noreferrer">KIS Developers</a>에서 App Key와 App Secret을 발급받습니다. 모의투자 키는 따로 발급됩니다.</li>
         <li>프로젝트 폴더에서 <code>cp .env.example .env</code>를 실행하고, 키와 계좌번호(<code>8자리-01</code>)를 넣습니다.</li>
         <li>아래 <b>다시 확인</b>을 누릅니다. 화면을 다시 켤 필요는 없습니다.</li>
       </ol>
-      <p class="muted">키 없이 화면만 먼저 보려면 터미널에서 <code>.venv/bin/rebalance ui --demo</code>를 실행하세요.</p>
+      <p id="us-legacy-setup-help" class="muted">키 없이 화면만 먼저 보려면 터미널에서 <code>.venv/bin/rebalance ui --demo</code>를 실행하세요.</p>
       <button id="setup-retry" class="btn">다시 확인</button>
       <form id="us-connect" class="account-connect-form" method="post" autocomplete="off" aria-label="미국주식 계좌 연결" hidden>
         <label class="editor-field">계좌번호
@@ -176,6 +182,7 @@
         </label>
         <div id="us-connect-error" class="callout danger" role="alert" hidden></div>
         <button id="us-connect-submit" class="btn primary" type="submit">미국주식 계좌 연결</button>
+        <button id="us-connect-delete" class="btn" type="button" aria-haspopup="dialog" hidden>연결 전 계좌 삭제</button>
       </form>
     </section>
 
@@ -184,7 +191,8 @@
         <a href="#plan-editor">비중·현금 설정</a><a href="#comparison">비중 비교</a><a href="#order-plan">주문 계획</a><a href="#open-orders">미체결 주문</a><button type="button" class="section-link" data-open-account-performance>수익률</button><button type="button" class="section-link" data-open-trade-history>거래 이력</button>
       </nav>
 
-      <div class="stats">
+      <p id="scope-us-balance" class="callout info" role="status" hidden></p>
+      <div id="us-plan-stats" class="stats">
         <div class="stat">
           <div class="stat-label">리밸런싱 대상 금액 <span class="stat-unit">USD</span></div>
           <div id="stat-total" class="stat-value"></div>
@@ -466,6 +474,7 @@
           </label>
           <div id="pension-connect-error" class="callout danger" role="alert" hidden></div>
           <button id="pension-connect-submit" class="btn primary" type="submit">연금저축 계좌 연결</button>
+          <button id="pension-connect-delete" class="btn" type="button" aria-haspopup="dialog" hidden>연결 전 계좌 삭제</button>
           <a href="https://apiportal.koreainvestment.com/intro" target="_blank" rel="noopener noreferrer">KIS Developers에서 키 발급</a>
         </form>
       </div>
@@ -773,15 +782,27 @@
     </form>
   </dialog>
 
-  <dialog id="account-unlink-dialog" aria-labelledby="account-unlink-title" aria-describedby="account-unlink-summary">
+  <dialog id="account-delete-dialog" aria-labelledby="account-delete-title" aria-describedby="account-delete-summary">
+    <form id="account-delete-form" class="modal" method="dialog">
+      <h2 id="account-delete-title">연결 전 계좌 삭제</h2>
+      <p id="account-delete-summary" class="confirm-summary"></p>
+      <p id="account-delete-error" class="callout danger" role="alert" hidden></p>
+      <div class="modal-actions">
+        <button id="account-delete-cancel" class="btn" type="button" autofocus>취소</button>
+        <button id="account-delete-submit" class="btn danger" type="submit">삭제</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="account-unlink-dialog" aria-labelledby="account-unlink-title" aria-describedby="account-unlink-summary account-unlink-detail">
     <form id="account-unlink-form" class="modal" method="dialog">
       <h2 id="account-unlink-title">계좌 연결 해제</h2>
       <p id="account-unlink-summary" class="confirm-summary"></p>
-      <p>계좌가 홈과 왼쪽 메뉴에서 사라집니다. 저장한 종목과 비중은 이 데모 탭에 보관됩니다.</p>
+      <p id="account-unlink-detail">이 사이트에서 계좌 연결을 해제하면 홈과 왼쪽 메뉴에서 사라집니다. 저장한 목표 종목과 비중은 보관합니다. 한투에 접수된 주문은 한투에서 확인할 수 있습니다.</p>
       <p id="account-unlink-error" class="callout danger" role="alert" hidden></p>
       <div class="modal-actions">
         <button id="account-unlink-cancel" class="btn" type="button" autofocus>취소</button>
-        <button class="btn danger" type="submit">연결 해제</button>
+        <button id="account-unlink-submit" class="btn danger" type="submit">연결 해제</button>
       </div>
     </form>
   </dialog>

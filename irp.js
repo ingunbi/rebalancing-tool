@@ -126,7 +126,7 @@
   }
   function priceMode(savedMode) {
     if (savedMode === 'current' || savedMode === 'best') return savedMode;
-    if (window.browserDemoSetup || account.kind === 'irp' || account.read_only) return 'current';
+    if (window.browserDemoSetup || window.accountProfiles?.activeId || account.kind === 'irp' || account.read_only) return 'current';
     try { return localStorage.getItem('kr-order-price-mode') === 'best' ? 'best' : 'current'; }
     catch { return 'current'; }
   }
@@ -137,11 +137,13 @@
   }
   function restore(useDefaults = false) {
     const saved = useDefaults ? null : window.sharedSettings.get(draftKey);
+    const scoped = Boolean(window.accountProfiles?.activeId);
     setTargetEntry(targetEntry, false);
     setTargetStatus(targetEntry, '');
     el('irp-targets').replaceChildren();
     el('irp-target-editors').replaceChildren();
-    const targets = Array.isArray(saved?.targets) ? saved.targets.slice(0,targetLimit).filter(t=>t&&typeof t==='object') : window.ISA_TARGETS.targets.map(t=>({...t}));
+    const defaults = scoped ? [] : window.ISA_TARGETS.targets;
+    const targets = Array.isArray(saved?.targets) ? saved.targets.slice(0,targetLimit).filter(t=>t&&typeof t==='object') : defaults.map(t=>({...t}));
     if (!useDefaults) {
       el('irp-cash-mode').value = cashModes.includes(saved?.cash_mode) ? saved.cash_mode : 'deposit';
       controls();
@@ -150,14 +152,15 @@
       el('irp-fee').value = saved?.fee_pct ?? '0.02';
       el('irp-band').value = saved?.band_pp ?? '0';
       el('irp-min-trade').value = groupAmount(saved?.min_trade ?? '0');
-      el('irp-unmanaged').value = ['ignore','sell'].includes(saved?.unmanaged) ? saved.unmanaged : '';
+      el('irp-unmanaged').value = ['ignore','sell'].includes(saved?.unmanaged) ? saved.unmanaged : scoped ? 'ignore' : '';
       el('kr-order-price-mode').value = priceMode(saved?.price_mode);
     }
-    includeHoldings(targets, target => targets.push(target));
+    if (!scoped || saved) includeHoldings(targets, target => targets.push(target));
+    if (scoped && !targets.length) el('irp-advanced').open = true;
     if (!targets.length) targets.push({});
     targets.forEach(addRow);
     controls(); invalidate();
-    el('irp-message').textContent = saved ? '서버에 저장한 설정을 불러왔습니다.' : '기본 목표 비중을 적용했습니다.';
+    el('irp-message').textContent = saved ? '서버에 저장한 설정을 불러왔습니다.' : scoped ? '목표 종목과 비중을 입력해 주세요.' : '기본 목표 비중을 적용했습니다.';
   }
   window.renderIrpPlanner = async data => {
     const renderRequest=++renderId;
@@ -177,7 +180,8 @@
     const readOnly = data.kind === 'irp' || data.read_only;
     el('irp-price-mode-label').textContent = readOnly ? '비교 가격' : '주문 가격';
     el('irp-limit-price-title').textContent = readOnly ? '참고 지정가' : '주문 지정가';
-    el('irp-defaults').hidden = false;
+    const scoped = Boolean(window.accountProfiles?.activeId);
+    el('irp-defaults').hidden = scoped;
 
     if (draftKey !== key) {
       draftKey = key;
@@ -189,6 +193,7 @@
       invalidate();
     }
     showCashBasis(data);
+    if (scoped && !rows().some(row => row.symbol)) return;
     if (data.holdings.length || Number(settlementCash(data))>0 || el('irp-cash-mode').value==='simulation') compare(false);
     else el('irp-message').textContent += ' 계좌가 비어 있으면 입금 예정 금액으로 가상 비교하세요.';
   };

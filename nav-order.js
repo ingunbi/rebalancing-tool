@@ -3,12 +3,16 @@
   const nav = document.querySelector('.side-nav');
   if (!nav) return;
   const key = 'balance.navigation-order.v1';
-  const setup = window.browserDemoSetup;
-  const items = () => [...nav.querySelectorAll('.nav-link:is([data-view], [data-account-id][data-account-kind]):not([hidden])')];
+  const profiles = window.accountProfiles;
+  const demoSetup = window.browserDemoSetup;
+  const unified = profiles?.canAdd || profiles?.activeId;
+  const items = () => [...nav.querySelectorAll('.nav-link[data-view], .nav-link[data-account-id]')];
+  const visibleItems = () => items().filter(link => !link.hidden);
   const itemId = item => item.dataset.accountId ? `account:${item.dataset.accountId}`
     : item.dataset.view || item.dataset.kind || item.getAttribute('href')?.slice(1);
   const accountKind = link => link.dataset.accountKind || link.dataset.view;
-  const savedOrder = () => setup?.navigationOrder ? setup.navigationOrder() : window.sharedSettings.get(key);
+  const savedOrder = () => demoSetup?.navigationOrder ? demoSetup.navigationOrder()
+    : profiles?.activeId ? profiles.navigationOrder() : profiles?.navigationOrder() ?? window.sharedSettings.get(key);
   const status = document.createElement('span');
   status.className = 'visually-hidden';
   status.setAttribute('role', 'status');
@@ -29,8 +33,7 @@
     for (const link of byId.values()) {
       if (!link.dataset.accountId) continue;
       const previous = ordered.findLastIndex(item => accountKind(item) === accountKind(link));
-      if (previous === -1) ordered.push(link);
-      else ordered.splice(previous + 1, 0, link);
+      ordered.splice(previous < 0 ? ordered.length : previous + 1, 0, link);
     }
     if (ordered.some((link, index) => link !== current[index])) nav.append(...ordered);
     syncAccountOrder();
@@ -59,19 +62,21 @@
     status.textContent='메뉴 순서를 저장하는 중…';
     saveQueue=saveQueue.catch(()=>{}).then(async()=>{
       try {
-        if (setup?.saveNavigationOrder) {
-          setup.saveNavigationOrder(order);
-          status.textContent = '메뉴 순서를 저장했습니다.';
+        await window.sharedSettings.ready;
+        if (demoSetup?.saveNavigationOrder) {
+          demoSetup.saveNavigationOrder(order);
+          status.textContent='메뉴 순서를 저장했습니다.';
         } else {
-          await window.sharedSettings.ready;
-          await window.sharedSettings.save(key,order);
+          if (unified) await profiles.saveNavigationOrder(order);
+          else await window.sharedSettings.save(key,order);
           status.textContent='메뉴 순서를 서버에 저장했습니다.';
         }
       } catch(e) {
         status.textContent=e.message;
         status.className='nav-save-error';
         try {
-          if (!setup?.saveNavigationOrder) await window.sharedSettings.refresh();
+          if (unified) await profiles.load();
+          else await window.sharedSettings.refresh();
           apply(savedOrder());
         } catch {}
       }
@@ -87,13 +92,13 @@
     grip.tabIndex = 0;
     grip.setAttribute('role', 'button');
     const label = link.querySelector('span').childNodes;
-    const name = [...label].map(node => node.tagName === 'SMALL' || node.hidden ? '' : node.textContent).join('').trim();
+    const name = [...label].map(n => n.hidden || n.tagName === 'SMALL' ? '' : n.textContent).join('').trim();
     grip.setAttribute('aria-label', name + ' 순서 이동');
     grip.title = '드래그 또는 방향키로 메뉴 순서 변경';
     grip.addEventListener('keydown', event => {
       if (!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(event.key)) return;
       event.preventDefault(); event.stopPropagation();
-      const list = items(), index = list.indexOf(link);
+      const list = visibleItems(), index = list.indexOf(link);
       const next = index + (['ArrowUp','ArrowLeft'].includes(event.key) ? -1 : 1);
       if (next < 0 || next >= list.length) return;
       nav.insertBefore(link, next < index ? list[next] : list[next].nextSibling);
@@ -125,7 +130,7 @@
     event.preventDefault();
     const target = document.elementFromPoint(event.clientX, event.clientY)?.closest('.nav-link');
     if (!target || target === drag.link || target.parentElement !== nav) return;
-    const list = items(), from = list.indexOf(drag.link), to = list.indexOf(target);
+    const list = visibleItems(), from = list.indexOf(drag.link), to = list.indexOf(target);
     const rect = target.getBoundingClientRect();
     const horizontal = getComputedStyle(nav).gridTemplateColumns.split(' ').length > 1;
     const point = horizontal ? event.clientX : event.clientY;

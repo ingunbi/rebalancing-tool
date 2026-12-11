@@ -3,7 +3,14 @@
   const el=id=>document.getElementById(id);
   const node=(tag,text='',cls='')=>{const n=document.createElement(tag);n.textContent=text;n.className=cls;return n;};
   const kinds=['us','domestic','pension','irp','isa'];
-  let account='us', history=[], fills=[], generation=0, fillStatus='', historyError='';
+  const profiles=window.accountProfiles;
+  const demoSetup=window.browserDemoSetup;
+  const navigationReady=()=>!profiles?.canAdd||profiles.navigationLoaded();
+  function availableKinds(){
+    const activeKind=profiles?.activeKind||demoSetup?.listAdditionalAccounts?.().find(item=>item.id===demoSetup.activeAccountId)?.kind;
+    return activeKind?[activeKind]:kinds.filter(kind=>!profiles?.isBaseUnlinked(kind)&&!demoSetup?.isBaseAccountRemoved?.(kind));
+  }
+  let account='us', history=[], fills=[], generation=0, fillStatus='', historyError='', routed=false;
   const view=()=>kinds.includes(location.hash.slice(1))?location.hash.slice(1):['','home','main-content'].includes(location.hash.slice(1))?null:'us';
   async function get(path){
     const response=await fetch(path,{headers:{'X-Rebalancer-Token':document.querySelector('meta[name=rebalancer-token]').content}});
@@ -13,7 +20,8 @@
   const pct=n=>n==null?'—':Number(n).toFixed(2)+'%';
   function renderChart(){
     const selected=history.find(x=>x.kind===account);
-    el('account-performance-tabs').replaceChildren(...history.filter(x=>!view()||x.kind===view()).map(x=>{
+    const available=availableKinds();
+    el('account-performance-tabs').replaceChildren(...history.filter(x=>available.includes(x.kind)&&(!view()||x.kind===view())).map(x=>{
       const b=node('button',x.title,'history-tab'+(x.kind===account?' active':''));b.type='button';b.onclick=()=>select(x.kind);return b;
     }));
     const series=selected?.series||[], points=series.filter(p=>p.return_pct!==null&&Number.isFinite(Number(p.return_pct)));
@@ -66,7 +74,14 @@
     }
   }
   async function loadFills(refresh=false){
-    const id=++generation,requested=account;el('fills-refresh').disabled=true;el('fills-status').textContent='한투 거래 결과 조회 중…';
+    const id=++generation,requested=account;el('fills-refresh').disabled=true;
+    if(!navigationReady()||!availableKinds().includes(requested)){
+      fills=[];
+      fillStatus=navigationReady()?'조회할 계좌를 선택해 주세요.':'계좌 목록을 불러오는 중…';
+      renderFills();
+      return;
+    }
+    el('fills-status').textContent='한투 거래 결과 조회 중…';
     try{const data=await get('/api/fills/'+requested+(refresh?'/refresh':''));if(id!==generation)return;fills=data.orders||data.entries||[];
       fillStatus=data.env==='demo'?`모의 거래 ${fills.length}건`:data.status==='ok'?`${fills.length}건 · 동기화 ${new Date(data.as_of).toLocaleString('ko-KR')} · 체결 조회 ${data.start} ~ ${data.end}`:data.message;
       if(data.open_status==='error')fillStatus+=' · 현재 미체결 주문은 조회하지 못했습니다.';
@@ -77,13 +92,31 @@
   }
   async function loadChart(){try{const data=await get('/api/history');history=data.accounts||[];historyError='';}catch(e){historyError=e.message;}renderChart();}
   function select(kind){if(account!==kind){fills=[];fillStatus='';el('fills-symbol').value='';}account=kind;el('fills-account').value=kind;renderChart();renderFills();loadFills();}
-  function route(){const kind=view();el('fills-account').disabled=!!kind;select(kind||account);loadChart();}
+  function updateAccountOptions(){
+    const choices=availableKinds();
+    const picker=el('fills-account');
+    for(const option of picker.options||[]) option.hidden=option.disabled=!choices.includes(option.value);
+    picker.disabled=!navigationReady()||Boolean(view())||!choices.length;
+    return choices;
+  }
+  function route(){
+    const choices=updateAccountOptions();
+    if(!navigationReady()){loadFills();return;}
+    const kind=view();
+    const next=kind||(choices.includes(account)?account:choices[0]);
+    routed=true;
+    select(choices.includes(next)?next:'');
+    loadChart();
+  }
   el('fills-account').addEventListener('change',()=>select(el('fills-account').value));
   el('fills-symbol').addEventListener('change',renderFills);
   el('fills-refresh').addEventListener('click',()=>loadFills(true));
   document.querySelectorAll('[data-open-trade-history]').forEach(b=>b.addEventListener('click',()=>el('broker-fills').scrollIntoView({behavior:'smooth'})));
   document.querySelectorAll('[data-open-account-performance]').forEach(b=>b.addEventListener('click',()=>el('account-performance').scrollIntoView({behavior:'smooth'})));
   window.addEventListener('hashchange',route);
+  document.addEventListener('account-navigation-updated',()=>{
+    if(!routed||!updateAccountOptions().includes(account)) route();
+  });
   document.addEventListener('account-overview-updated',loadChart);
   document.addEventListener('kr-order-updated',()=>{loadFills();loadChart();});
   document.addEventListener('visibilitychange',()=>{if(!document.hidden){loadFills();loadChart();}});
