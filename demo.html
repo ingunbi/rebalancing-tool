@@ -9,16 +9,16 @@
   <title>Balance · 공개 데모</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./base.css?v=55e0f2e53178">
-  <link rel="stylesheet" href="./app.css?v=abb68c63c99d">
+  <link rel="stylesheet" href="./app.css?v=6839c5ee9a49">
   <script src="./isa-targets.js?v=2a2703cac150" defer></script>
-  <script src="./shared-settings.js?v=36b4ca1df791" defer></script>
+  <script src="./shared-settings.js?v=589d06407507" defer></script>
   <script src="./nav-order.js?v=e062343e713b" defer></script>
   <script src="./irp.js?v=a88ec67c2119" defer></script>
   <script src="./kr-orders.js?v=c198e75d71d8" defer></script>
-  <script src="./app.js?v=0c7ead23c181" defer></script>
+  <script src="./app.js?v=9f168441eccd" defer></script>
   <script src="./account-performance.js?v=9e4daceb6bb1" defer></script>
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; worker-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
-  <script src="./browser-demo.js?v=073835d39781"></script>
+  <script src="./browser-demo.js?v=ac40cc6de5bd"></script>
 </head>
 <body data-view="home">
   <a class="skip-link" href="#main-content">본문으로 바로 가기</a>
@@ -30,11 +30,11 @@
     <div class="nav-caption">한국투자증권</div>
     <nav class="side-nav" aria-label="계좌 화면">
       <a class="nav-link" data-view="home" href="#home"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m2 9 8-6 8 6M4 8v9h5v-5h2v5h5V8"/></svg><span>홈<small>전체 자산 한눈에</small></span></a>
-      <a class="nav-link" data-view="us" href="#us"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 15V9m6 6V4m6 11V7"/></svg><span>미국주식<small>조회 · 리밸런싱</small></span></a>
-      <a class="nav-link" data-view="domestic" href="#domestic"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 8h14L10 3 3 8zm2 2v6m5-6v6m5-6v6M3 17h14"/></svg><span>국내주식<small>조회 · 주문</small></span></a>
-      <a class="nav-link" data-view="pension" href="#pension"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 17V7l6-4 6 4v10H4zm4 0v-6h4v6"/></svg><span>연금저축<small>조회 · 주문</small></span></a>
-      <a class="nav-link" data-view="irp" href="#irp"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="6" width="14" height="11" rx="2"/><path d="M7 6V3h6v3M3 11h14"/></svg><span><span class="nav-wide-label">퇴직연금 </span>IRP<small>조회 · 리밸런싱 비교</small></span></a>
-      <a class="nav-link" data-view="isa" href="#isa"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="13" rx="2"/><path d="M6 4V2m8 2V2M3 8h14m-10 4h6"/></svg><span>ISA<small>조회 · 주문</small></span></a>
+      <a class="nav-link" data-view="us" href="#us"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 15V9m6 6V4m6 11V7"/></svg><span><span data-account-default>미국주식</span><span class="nav-account-custom" data-account-name="us" hidden></span><small>조회 · 리밸런싱</small></span></a>
+      <a class="nav-link" data-view="domestic" href="#domestic"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 8h14L10 3 3 8zm2 2v6m5-6v6m5-6v6M3 17h14"/></svg><span><span data-account-default>국내주식</span><span class="nav-account-custom" data-account-name="domestic" hidden></span><small>조회 · 주문</small></span></a>
+      <a class="nav-link" data-view="pension" href="#pension"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 17V7l6-4 6 4v10H4zm4 0v-6h4v6"/></svg><span><span data-account-default>연금저축</span><span class="nav-account-custom" data-account-name="pension" hidden></span><small>조회 · 주문</small></span></a>
+      <a class="nav-link" data-view="irp" href="#irp"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="6" width="14" height="11" rx="2"/><path d="M7 6V3h6v3M3 11h14"/></svg><span><span data-account-default><span class="nav-wide-label">퇴직연금 </span>IRP</span><span class="nav-account-custom" data-account-name="irp" hidden></span><small>조회 · 리밸런싱 비교</small></span></a>
+      <a class="nav-link" data-view="isa" href="#isa"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="13" rx="2"/><path d="M6 4V2m8 2V2M3 8h14m-10 4h6"/></svg><span><span data-account-default>ISA</span><span class="nav-account-custom" data-account-name="isa" hidden></span><small>조회 · 주문</small></span></a>
     </nav>
     <div class="sidebar-note">
       <span class="sidebar-currency">현재 화면 통화 <b id="view-currency">USD · KRW</b></span>
@@ -65,6 +65,7 @@
     </div>
     <div id="auth-expired" class="callout warn" role="alert" hidden>로그인 시간이 만료되었습니다. <a href="/login">다시 로그인</a>해 주세요. 주문은 자동으로 다시 보내지 않습니다.</div>
     <p id="reconnect-notice" class="callout info" role="status" hidden></p>
+    <p id="account-name-notice" class="callout info" role="status" hidden></p>
     <section id="home-view" class="workspace-view" aria-labelledby="home-title">
       <header class="toolbar">
         <div class="toolbar-title">
@@ -72,7 +73,10 @@
           <p class="page-description">최신 계좌 현황을 확인하세요. 홈을 보는 동안 1분마다 자동으로 조회합니다.</p>
           <span id="home-meta" class="page-meta" role="status" aria-live="polite">연결된 계좌를 조회합니다.</span>
         </div>
-        <div class="toolbar-actions"><button id="home-refresh" class="btn" type="button">전체 새로고침</button></div>
+        <div class="toolbar-actions">
+          <button id="account-add-open" class="btn primary" type="button" aria-haspopup="dialog" hidden>+ 계좌 추가</button>
+          <button id="home-refresh" class="btn" type="button">전체 새로고침</button>
+        </div>
       </header>
       <div id="home-error" class="callout danger" role="alert" hidden></div>
       <div id="home-loading" class="loading" hidden><span class="spinner"></span><span>전체 계좌를 불러오는 중…</span></div>
@@ -119,6 +123,7 @@
           <div id="home-accounts" class="home-accounts"></div>
         </section>
         <div id="home-notice" class="home-notice" role="status" hidden></div>
+        <p id="home-additional-note" class="home-footnote" hidden>홈 합계는 기본 가상 계좌 기준입니다. 추가 가상 계좌의 잔고는 각 계좌 화면에서 확인하세요.</p>
         <footer class="home-footnote">연결 전인 계좌와 조회하지 못한 자산은 합계에서 제외됩니다. 각 계좌의 상세 화면에서 조회 기준과 보유 종목을 확인할 수 있습니다.</footer>
       </div>
     </section>
@@ -130,6 +135,7 @@
           <span id="plan-meta" class="page-meta"></span>
         </div>
         <div class="toolbar-actions">
+          <button id="us-account-name-open" class="btn" type="button" aria-haspopup="dialog">계좌 이름 수정</button>
           <button id="us-reconnect-open" class="btn" type="button" aria-haspopup="dialog" hidden>API 키 다시 연결</button>
           <button id="refresh" class="btn" type="button">다시 계산</button>
         </div>
@@ -154,6 +160,9 @@
       <form id="us-connect" class="account-connect-form" method="post" autocomplete="off" aria-label="미국주식 계좌 연결" hidden>
         <label class="editor-field">계좌번호
           <input id="us-connect-account" class="input" type="text" inputmode="numeric" maxlength="11" pattern="[0-9]{8}\-?01" placeholder="12345678-01" required>
+        </label>
+        <label class="editor-field">계좌 이름
+          <input id="us-connect-name" class="input" type="text" maxlength="64" placeholder="기본 이름 사용">
         </label>
         <label class="editor-field">거래 환경
           <select id="us-connect-env" class="input"><option value="mock">모의투자</option><option value="real">실전투자</option></select>
@@ -426,6 +435,7 @@
         </div>
         <div class="toolbar-actions">
           <span id="account-capability" class="view-only-badge"></span>
+          <button id="account-name-open" class="btn" type="button" aria-haspopup="dialog">계좌 이름 수정</button>
           <button id="account-reconnect-open" class="btn" type="button" aria-haspopup="dialog" hidden>API 키 다시 연결</button>
           <button id="account-refresh" class="btn" type="button">다시 계산</button>
         </div>
@@ -439,6 +449,9 @@
         <form id="pension-connect" class="account-connect-form" method="post" autocomplete="off" aria-labelledby="account-empty-title" hidden>
           <label class="editor-field">계좌번호
             <input id="pension-connect-account" class="input" type="text" inputmode="numeric" maxlength="11" pattern="[0-9]{8}\-?[0-9]{2}" placeholder="12345678-01" required>
+          </label>
+          <label class="editor-field">계좌 이름
+            <input id="pension-connect-name" class="input" type="text" maxlength="64" placeholder="기본 이름 사용">
           </label>
           <label id="pension-connect-env-field" class="editor-field" hidden>거래 환경
             <select id="pension-connect-env" class="input"><option value="mock">모의투자</option><option value="real">실전투자</option></select>
@@ -739,6 +752,39 @@
       <p id="fills-status" class="editor-explanation" role="status"></p><div id="fills-groups"></div>
     </section>
   </main>
+
+  <dialog id="account-add-dialog" aria-labelledby="account-add-title">
+    <form id="account-add-form" class="modal" method="dialog" autocomplete="off">
+      <h2 id="account-add-title">계좌 추가</h2>
+      <label class="editor-field">계좌 유형
+        <select id="account-add-kind" class="input" required></select>
+      </label>
+      <label class="editor-field">계좌 이름
+        <input id="account-add-name" class="input" type="text" maxlength="64" placeholder="기본 이름 사용" aria-describedby="account-add-name-hint">
+      </label>
+      <p id="account-add-name-hint" class="editor-explanation">이름을 비우면 선택한 유형의 기본 이름을 사용합니다.</p>
+      <p id="account-add-error" class="callout danger" role="alert" hidden></p>
+      <div class="modal-actions">
+        <button id="account-add-cancel" class="btn" type="button">취소</button>
+        <button id="account-add-submit" class="btn primary" type="submit">계좌 추가</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="account-name-dialog" aria-labelledby="account-name-title">
+    <form id="account-name-form" class="modal" method="dialog" autocomplete="off">
+      <h2 id="account-name-title">계좌 이름 수정</h2>
+      <p id="account-name-default" class="confirm-summary"></p>
+      <label class="editor-field">계좌 이름
+        <input id="account-name-value" class="input" type="text" maxlength="64" placeholder="기본 이름 사용" aria-describedby="account-name-default">
+      </label>
+      <p id="account-name-error" class="callout danger" role="alert" hidden></p>
+      <div class="modal-actions">
+        <button id="account-name-cancel" class="btn" type="button">취소</button>
+        <button id="account-name-save" class="btn primary" type="submit">이름 저장</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="reconnect-dialog" aria-labelledby="reconnect-title" aria-describedby="reconnect-account reconnect-trigger-message">
     <form id="account-reconnect" class="modal" method="dialog" autocomplete="off">

@@ -2,7 +2,9 @@
 (() => {
   const browserCacheEnabled = !window.browserDemoSetup;
   let entries = {};
-  const allowed = key => key === 'balance.navigation-order.v1' || /^balance\.(domestic|pension|irp|isa)\.draft\.v1\.(?:(real|mock)\.[0-9*\-]{1,40}|demo\.데모 계좌)$/.test(key);
+  const allowed = key => key === 'balance.navigation-order.v1'
+    || /^balance\.account-name\.v1\.(us|domestic|isa|pension|irp)$/.test(key)
+    || /^balance\.(domestic|pension|irp|isa)\.draft\.v1\.(?:(real|mock)\.[0-9*\-]{1,40}|demo\.데모 계좌)$/.test(key);
   async function api(method, data) {
     const response = await fetch('/api/settings', {
       method, headers:{'Content-Type':'application/json','X-Rebalancer-Token':document.querySelector('meta[name="rebalancer-token"]').content},

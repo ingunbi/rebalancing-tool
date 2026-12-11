@@ -163,10 +163,15 @@ function setViewFromHash() {
     : Object.hasOwn(accountTitles, hash) ? hash : usAnchors.includes(hash) ? "us" : "home";
   const switched = view !== state.view;
   if (switched) {
+    if (state.view === "us" && state.status?.can_connect && !$("us-connect").hidden) state.usStarted = false;
     if (state.view !== "home") clearAccountConnection(state.view);
     state.reconnectPrompt = null;
     dismissReconnect();
     showReconnectNotice("");
+    showAccountNameNotice("");
+    for (const id of ["account-name-dialog", "account-add-dialog"]) {
+      if ($(id).open) $(id).close();
+    }
   }
   state.view = view;
   if (switched) loadReconnectInfo(view);
@@ -176,7 +181,7 @@ function setViewFromHash() {
   $("us-view").hidden = view !== "us";
   $("account-view").hidden = view === "us" || view === "home";
   $("view-currency").textContent = view === "home" ? "USD · KRW" : view === "us" ? "USD" : "KRW";
-  $("view-breadcrumb").textContent = view === "home" ? "전체 계좌" : view === "us" ? "미국주식 리밸런싱" : `${accountTitles[view]} 리밸런싱`;
+  renderAccountHeading();
   document.querySelectorAll(".nav-link[data-view]").forEach((link) => {
     if (link.dataset.view === view) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
@@ -194,7 +199,6 @@ function setViewFromHash() {
     $("market").hidden = true;
     $("env-badge").hidden = true;
     $("account").textContent = "";
-    $("account-title").textContent = `${accountTitles[view]} 리밸런싱`;
     $("account-description").textContent = accountDescriptions[view];
     renderAccountCapability(view, state.accounts[view]?.read_only);
     $("pension-connect").hidden = true;
@@ -207,6 +211,161 @@ function setViewFromHash() {
 // ---------------------------------------------------------------- 전체 계좌 홈 (조회 전용)
 
 const homeTitles = { us: "미국주식", ...accountTitles };
+const accountNameKey = kind => `balance.account-name.v1.${kind}`;
+const savedAccountName = kind => window.sharedSettings?.get?.(accountNameKey(kind));
+const defaultAccountName = kind => window.browserDemoSetup?.accountDefaultName?.(kind) || homeTitles[kind] || "";
+const accountDisplayName = kind => savedAccountName(kind) || defaultAccountName(kind);
+
+function renderAccountHeading() {
+  const kind = state.view;
+  if (kind === "home") {
+    $("view-breadcrumb").textContent = "전체 계좌";
+    return;
+  }
+  const custom = Boolean(savedAccountName(kind)) || defaultAccountName(kind) !== homeTitles[kind];
+  const title = kind === "us" && !custom && state.status?.portfolio_name
+    ? state.status.portfolio_name : `${accountDisplayName(kind)} 리밸런싱`;
+  $("view-breadcrumb").textContent = custom ? title : `${homeTitles[kind]} 리밸런싱`;
+  $(kind === "us" ? "portfolio-name" : "account-title").textContent = title;
+}
+
+function renderAccountNames() {
+  for (const element of document.querySelectorAll(".nav-account-custom")) {
+    const kind = element.dataset.accountName;
+    const name = accountDisplayName(kind);
+    const custom = name !== homeTitles[kind];
+    element.previousElementSibling.hidden = custom;
+    element.hidden = !custom;
+    element.textContent = custom ? name : "";
+    element.closest(".nav-link").querySelector(".nav-grip")?.setAttribute("aria-label", `${name} 순서 이동`);
+  }
+  for (const option of $("fills-account").options || []) {
+    option.textContent = accountDisplayName(option.value);
+  }
+  if (state.view !== "home") {
+    const prefix = connectionFormId(state.view);
+    const input = $(`${prefix}-name`);
+    if (!$(prefix).hidden && input.value === input.dataset.initialName) {
+      input.value = savedAccountName(state.view) || "";
+      input.dataset.initialName = input.value;
+    }
+  }
+  renderAccountHeading();
+  if (state.view === "home" && state.home) renderHome(state.home);
+}
+
+function showAccountNameNotice(message, failed = false) {
+  const notice = $("account-name-notice");
+  notice.textContent = message;
+  notice.className = failed ? "callout danger" : "callout info";
+  notice.hidden = !message;
+}
+
+function accountNameFrom(input) {
+  const name = input.value.trim();
+  if (Array.from(name).length > 32 || /[\p{Cc}\p{Cs}\u2028\u2029]/u.test(input.value)) {
+    throw new Error("계좌 이름을 줄바꿈 없이 32자 이내로 입력해 주세요.");
+  }
+  return name;
+}
+
+async function saveAccountName(kind, name) {
+  await window.sharedSettings.ready;
+  try {
+    await window.sharedSettings.save(accountNameKey(kind), name);
+  } catch (e) {
+    await window.sharedSettings.refresh().catch(() => {});
+    renderAccountNames();
+    throw e;
+  }
+  renderAccountNames();
+}
+
+function openAccountNameEditor() {
+  const kind = state.view;
+  if (!Object.hasOwn(homeTitles, kind)) return;
+  const dialog = $("account-name-dialog");
+  dialog.dataset.kind = kind;
+  const defaultName = defaultAccountName(kind);
+  $("account-name-value").value = savedAccountName(kind) || "";
+  $("account-name-value").placeholder = defaultName;
+  $("account-name-default").textContent = `기본 이름은 ${defaultName}입니다. 비워 두면 기본 이름으로 표시됩니다.`;
+  $("account-name-error").hidden = true;
+  dialog.showModal();
+  $("account-name-value").focus();
+}
+
+async function submitAccountName(event) {
+  event.preventDefault();
+  const dialog = $("account-name-dialog");
+  const kind = dialog.dataset.kind;
+  const button = $("account-name-save");
+  if (!dialog.open || !Object.hasOwn(homeTitles, kind) || button.disabled) return;
+  const error = $("account-name-error");
+  error.hidden = true;
+  button.disabled = $("account-name-cancel").disabled = true;
+  try {
+    await saveAccountName(kind, accountNameFrom($("account-name-value")));
+    if (dialog.open && dialog.dataset.kind === kind) {
+      dialog.close();
+      showAccountNameNotice("계좌 이름을 저장했습니다.");
+    }
+  } catch (e) {
+    error.textContent = e.message;
+    error.hidden = false;
+  } finally {
+    button.disabled = $("account-name-cancel").disabled = false;
+  }
+}
+
+function availableAccountTypes() {
+  if (!LOGIN_ENABLED && !window.browserDemoSetup) return [];
+  const accounts = state.home?.accounts || [];
+  if (window.browserDemoSetup?.addAdditionalAccount) return accounts;
+  return accounts.filter(account => !account.configured && savedAccountName(account.kind) === undefined);
+}
+
+function openAccountAdd() {
+  const types = availableAccountTypes();
+  if (!types.length) return;
+  const select = $("account-add-kind");
+  select.replaceChildren(...types.map(({ kind }) => h("option", { value: kind }, homeTitles[kind])));
+  $("account-add-name").value = "";
+  $("account-add-name").placeholder = homeTitles[select.value];
+  $("account-add-error").hidden = true;
+  $("account-add-dialog").showModal();
+  select.focus();
+}
+
+async function submitAccountAdd(event) {
+  event.preventDefault();
+  const dialog = $("account-add-dialog");
+  const kind = $("account-add-kind").value;
+  const button = $("account-add-submit");
+  const account = availableAccountTypes().find(item => item.kind === kind);
+  if (!dialog.open || button.disabled || !account) return;
+  const error = $("account-add-error");
+  error.hidden = true;
+  button.disabled = $("account-add-cancel").disabled = true;
+  try {
+    const name = accountNameFrom($("account-add-name"));
+    const addAdditional = window.browserDemoSetup?.addAdditionalAccount;
+    if (addAdditional && (account.configured || savedAccountName(kind) !== undefined)) {
+      location.assign(addAdditional(kind, name));
+      return;
+    }
+    await saveAccountName(kind, name);
+    if (dialog.open) {
+      dialog.close();
+      location.hash = kind;
+    }
+  } catch (e) {
+    error.textContent = e.message;
+    error.hidden = false;
+  } finally {
+    button.disabled = $("account-add-cancel").disabled = false;
+  }
+}
 const homeSymbols = { us: "US", domestic: "KR", pension: "연금", irp: "IRP", isa: "ISA" };
 const homeStatus = { ok: "조회 완료", partial: "일부 조회", error: "조회 실패", unconfigured: "연결 전" };
 const homeAmount = (value, currency) => value == null || value === "" || !Number.isFinite(Number(value))
@@ -281,7 +440,12 @@ function renderHomeAmounts(data) {
         h("div", {}, h("dt", {}, currency === "USD" ? (accounts.find(a => a.kind === "us")?.cash_label || "조회된 달러 현금") : "D+2 정산예수금"), h("dd", {}, formatAmount(total?.cash)))),
     );
   }));
-  $("home-accounts").replaceChildren(...accounts.map(a => renderHomeAccount(a, converted)));
+  const additional = window.browserDemoSetup?.listAdditionalAccounts?.() || [];
+  $("home-additional-note").hidden = additional.length === 0;
+  $("home-accounts").replaceChildren(
+    ...accounts.map(a => renderHomeAccount(a, converted)),
+    ...additional.map(renderAdditionalHomeAccount),
+  );
   if (typeof window.syncAccountOrder === "function") window.syncAccountOrder();
 }
 
@@ -302,6 +466,7 @@ function renderHome(data) {
   const hasMock = accounts.some(a => a.env === "mock");
   if (hasDemo || hasMock) $("home-meta").textContent += hasDemo ? " · 데모 자료 포함" : " · 모의계좌 포함";
   renderHomeAmounts(data);
+  $("account-add-open").hidden = !availableAccountTypes().length;
   const available = accounts.filter(a => a.status === "ok" || a.status === "partial").length;
   const pending = accounts.filter(a => !a.configured).length;
   const failed = accounts.filter(a => a.status === "error").length;
@@ -312,10 +477,10 @@ function renderHome(data) {
     h("p", { class: "home-coverage-pending" }, [pending ? `연결 전 ${pending}개` : "", failed ? `조회 실패 ${failed}개` : ""].filter(Boolean).join(" · ") || "모든 화면을 조회했습니다."),
   );
   $("home-connections").replaceChildren(...accounts.map(a => h("a", {
-    href: `#${a.kind}`, class: `home-connection ${a.status}`, "aria-label": `${homeTitles[a.kind]} ${homeStatus[a.status] || "확인 필요"}`,
-  }, h("span", { class: "connection-dot", "aria-hidden": "true" }), a.kind === "irp" ? "IRP" : homeTitles[a.kind])));
+    href: `#${a.kind}`, class: `home-connection ${a.status}`, "aria-label": `${accountDisplayName(a.kind)} ${homeStatus[a.status] || "확인 필요"}`,
+  }, h("span", { class: "connection-dot", "aria-hidden": "true" }), a.kind === "irp" && !savedAccountName(a.kind) ? "IRP" : accountDisplayName(a.kind))));
   const issues = [];
-  if (pending) issues.push(`연결 대기: ${accounts.filter(a => !a.configured).map(a => homeTitles[a.kind]).join(" · ")}. 계좌 이전 후 연결하면 여기에 표시됩니다.`);
+  if (pending) issues.push(`연결 대기: ${accounts.filter(a => !a.configured).map(a => accountDisplayName(a.kind)).join(" · ")}. 계좌를 연결하면 자산을 확인할 수 있습니다.`);
   if (failed || partial) issues.push("조회에 실패했거나 일부만 확인된 항목이 있습니다. 표시된 금액은 계좌별 상태와 함께 확인해 주세요.");
   $("home-notice").textContent = issues.join(" ");
   $("home-notice").hidden = !issues.length;
@@ -323,6 +488,10 @@ function renderHome(data) {
 
 function renderHomeAccount(a, rate) {
   const ready = a.status === "ok" || a.status === "partial";
+  const name = accountDisplayName(a.kind);
+  const registered = savedAccountName(a.kind) !== undefined;
+  const identity = [savedAccountName(a.kind) ? homeTitles[a.kind] : null, a.account || "한국투자증권"].filter(Boolean).join(" · ");
+  const action = a.configured ? "상세 보기" : registered ? "API 연결" : "연결 안내";
   const t = ready ? a.totals : null;
   const env = a.env === "demo" ? "데모" : a.env === "mock" ? "모의" : a.env === "real" ? "실계좌" : null;
   const formatAmount = value => homeConvertedAmount(value, a.currency, rate);
@@ -336,15 +505,30 @@ function renderHomeAccount(a, rate) {
   return h("article", { class: "card home-account-card", "data-kind": a.kind },
     h("div", { class: "home-account-head" },
       h("span", { class: `home-account-icon ${a.kind}`, "aria-hidden": "true" }, homeSymbols[a.kind]),
-      h("div", { class: "home-account-name" }, h("h3", {}, homeTitles[a.kind]), h("span", {}, a.account || "한국투자증권")),
+      h("div", { class: "home-account-name" }, h("h3", {}, name), h("span", {}, identity)),
       h("span", { class: `home-state ${a.status}` }, homeStatus[a.status] || "확인 필요")),
     h("div", { class: `home-account-value ${ready ? "" : "unavailable"}` }, ready ? formatAmount(t?.total_value) : a.configured ? "확인하지 못했어요" : "연결 후 표시됩니다"),
     details,
     ready && a.status === "partial" ? h("p", { class: "home-account-message" }, a.error || "일부 금액을 확인하지 못했습니다.") : null,
     ready ? h("p", { class: "home-account-time" }, `${env ? `${env} · ` : ""}${dateTime(a.as_of)} 조회${a.currency === "USD" && rate != null ? " · 원화 환산" : ""}`) : null,
     h("div", { class: "home-account-footer" },
-      h("span", {}, !a.configured ? "계좌 연결 대기" : siteOrderKinds.has(a.kind) ? "리밸런싱 · 주문" : "리밸런싱 비교"),
-      h("a", { class: a.configured ? "btn primary" : "btn", href: `#${a.kind}`, "aria-label": `${homeTitles[a.kind]} ${a.configured ? "상세 보기" : "연결 안내"}` }, a.configured ? "상세 보기 →" : "연결 안내 →")),
+      h("span", {}, !a.configured ? registered ? "추가됨 · API 연결 전" : "계좌 연결 대기" : siteOrderKinds.has(a.kind) ? "리밸런싱 · 주문" : "리밸런싱 비교"),
+      h("a", { class: a.configured ? "btn primary" : "btn", href: `#${a.kind}`, "aria-label": `${name} ${action}` }, `${action} →`)),
+  );
+}
+
+function renderAdditionalHomeAccount(account) {
+  const name = account.name || account.defaultName || homeTitles[account.kind];
+  const status = account.configured ? "연결됨" : "API 연결 전";
+  const action = account.configured ? "상세 보기" : "API 연결";
+  return h("article", { class: "card home-account-card", "data-kind": account.kind, "data-account-id": account.id },
+    h("div", { class: "home-account-head" },
+      h("span", { class: `home-account-icon ${account.kind}`, "aria-hidden": "true" }, homeSymbols[account.kind]),
+      h("div", { class: "home-account-name" }, h("h3", {}, name), h("span", {}, homeTitles[account.kind])),
+      h("span", { class: `home-state ${account.configured ? "ok" : "unconfigured"}` }, status)),
+    h("div", { class: "home-account-footer" },
+      h("span", {}, "가상 계좌"),
+      h("a", { class: account.configured ? "btn primary" : "btn", href: account.href, "aria-label": `${name} ${action}` }, `${action} →`)),
   );
 }
 
@@ -551,8 +735,8 @@ function showReconnectDialog(info, reason = "") {
   $("reconnect-error").textContent = "";
   $("reconnect-trigger-message").textContent = reason;
   $("reconnect-trigger-message").hidden = !reason;
-  $("reconnect-account").textContent = [homeTitles[info.kind], info.account].filter(Boolean).join(" · ");
-  const shared = homeTitles[info.shared_with];
+  $("reconnect-account").textContent = [accountDisplayName(info.kind), info.account].filter(Boolean).join(" · ");
+  const shared = accountDisplayName(info.shared_with);
   $("reconnect-shared").textContent = shared ? `${shared}도 같은 API 키를 사용합니다.` : "";
   $("reconnect-shared").hidden = !shared;
   window.browserDemoSetup?.prepareReconnect?.(info.kind, form);
@@ -628,7 +812,7 @@ async function reconnectAccount(event) {
 
 function clearAccountConnection(kind) {
   const prefix = connectionFormId(kind);
-  for (const field of ["account", "key", "secret"]) $(`${prefix}-${field}`).value = "";
+  for (const field of ["name", "account", "key", "secret"]) $(`${prefix}-${field}`).value = "";
   $(`${prefix}-error`).hidden = true;
   $(`${prefix}-error`).textContent = "";
 }
@@ -636,8 +820,14 @@ function clearAccountConnection(kind) {
 function showAccountConnection(kind, enabled) {
   const prefix = connectionFormId(kind);
   const form = $(prefix);
+  const opening = enabled && form.hidden;
   form.hidden = !enabled;
   if (!enabled) return;
+  if (opening) {
+    const name = $(`${prefix}-name`);
+    name.value = savedAccountName(kind) || "";
+    name.dataset.initialName = name.value;
+  }
   if (kind !== "us") {
     const products = {domestic: "01", pension: "22", irp: "29"};
     const account = $(`${prefix}-account`);
@@ -655,6 +845,14 @@ async function connectAccount(event, kind) {
   const button = $(`${prefix}-submit`);
   if (state.view !== kind || $(prefix).hidden || button.disabled) return;
   const error = $(`${prefix}-error`);
+  const nameField = $(`${prefix}-name`);
+  let name;
+  try { name = accountNameFrom(nameField); } catch (e) {
+    error.textContent = e.message;
+    error.hidden = false;
+    nameField.focus();
+    return;
+  }
   const data = {
     account: $(`${prefix}-account`).value,
     app_key: $(`${prefix}-key`).value,
@@ -667,6 +865,11 @@ async function connectAccount(event, kind) {
   button.textContent = window.browserDemoSetup ? "가상 계좌 확인 중…" : "한투 계좌 확인 중…";
   try {
     await api("POST", `/api/accounts/${kind}/connect`, data);
+    if (name !== (nameField.dataset.initialName || "")) {
+      try { await saveAccountName(kind, name); } catch (e) {
+        if (state.view === kind) showAccountNameNotice(`계좌를 연결했습니다. 이름을 다시 저장해 주세요. ${e.message}`, true);
+      }
+    }
     state.homeAt = 0;
     if (kind === "us") state.usStarted = false;
     else delete state.accounts[kind];
@@ -1152,7 +1355,7 @@ async function boot() {
     const s = await api("GET", "/api/status");
     state.status = s;
     renderHeader(s.env, s.account, s.market_note);
-    if (s.portfolio_name) $("portfolio-name").textContent = s.portfolio_name;
+    renderAccountHeading();
     if (s.setup_error) {
       setLoading(null);
       $("setup-error").textContent = s.setup_error;
@@ -2229,6 +2432,22 @@ $("pension-connect").addEventListener("submit", event => connectAccount(event, s
 $("us-connect").addEventListener("submit", event => connectAccount(event, "us"));
 for (const id of reconnectButtonIds) $(id).addEventListener("click", openReconnect);
 $("account-reconnect").addEventListener("submit", reconnectAccount);
+$("us-account-name-open").addEventListener("click", openAccountNameEditor);
+$("account-name-open").addEventListener("click", openAccountNameEditor);
+$("account-name-form").addEventListener("submit", submitAccountName);
+$("account-name-cancel").addEventListener("click", () => $("account-name-dialog").close());
+$("account-name-dialog").addEventListener("cancel", event => {
+  if ($("account-name-save").disabled) event.preventDefault();
+});
+$("account-add-open").addEventListener("click", openAccountAdd);
+$("account-add-kind").addEventListener("change", event => {
+  $("account-add-name").placeholder = homeTitles[event.target.value];
+});
+$("account-add-form").addEventListener("submit", submitAccountAdd);
+$("account-add-cancel").addEventListener("click", () => $("account-add-dialog").close());
+$("account-add-dialog").addEventListener("cancel", event => {
+  if ($("account-add-submit").disabled) event.preventDefault();
+});
 $("reconnect-cancel").addEventListener("click", dismissReconnect);
 $("reconnect-dialog").addEventListener("cancel", event => {
   if (state.reconnecting) event.preventDefault();
@@ -2323,6 +2542,7 @@ setInterval(() => {
 }, 1000);
 
 setViewFromHash();
+window.sharedSettings?.ready?.then(renderAccountNames).catch(() => {});
 
 // Refresh visible home only; loadHome prevents overlapping requests.
 function refreshVisibleHome() {

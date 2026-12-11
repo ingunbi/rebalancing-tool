@@ -14,7 +14,14 @@
     success: { app_key: "DEMO_RECONNECTED_APP_KEY", app_secret: "DEMO_RECONNECTED_APP_SECRET" },
     failure: { app_key: "DEMO_RECONNECT_INVALID_APP_KEY", app_secret: "DEMO_RECONNECT_INVALID_APP_SECRET" },
   };
-  const linkedInPreview = new Set();
+  const previewLabels = { us: "미국주식", domestic: "국내주식", isa: "ISA", pension: "연금저축", irp: "퇴직연금 IRP" };
+  const setupStateKey = "balance.public-demo.setup.v1";
+  const nameKey = kind => `balance.account-name.v1.${kind}`;
+  const newScope = () => ({ linked: [], settings: {}, preferences: null });
+  const setupState = setupPreview ? readSetupState() : null;
+  const activeAccount = setupState?.accounts.find(account => account.id === params.get("account"));
+  const activeScope = activeAccount?.scope ?? setupState?.base;
+  const linkedInPreview = new Set(activeScope?.linked);
   const resetKey = "balance.public-demo.reset";
   const usPreferencesKey = "balance.public-demo.us-preferences.v1";
   const token = document.querySelector('meta[name="rebalancer-token"]').content;
@@ -38,6 +45,70 @@
     }
   } catch {
     // Some browsers disable session storage.
+  }
+
+  function readSetupState() {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(setupStateKey));
+      if (saved?.base && Array.isArray(saved.accounts)) return saved;
+    } catch {
+      // A new preview can still be used while storage is unavailable.
+    }
+    return { base: newScope(), accounts: [] };
+  }
+
+  function storeSetupState() {
+    try {
+      sessionStorage.setItem(setupStateKey, JSON.stringify(setupState));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function setupUrl(kind, id) {
+    const target = new URL(location.href);
+    target.searchParams.set("setup", "1");
+    target.searchParams.delete("reconnect");
+    target.searchParams.delete("invalid-key");
+    if (id) target.searchParams.set("account", id);
+    else target.searchParams.delete("account");
+    target.hash = kind;
+    return target.href;
+  }
+
+  if (setupPreview && params.has("account") && !activeAccount) {
+    history.replaceState(history.state, "", setupUrl(location.hash));
+  }
+
+  function addAdditionalAccount(kind, name) {
+    if (!Object.hasOwn(previewProducts, kind)) throw new Error("계좌 유형을 선택해 주세요.");
+    const number = setupState.accounts.length + 1;
+    if (number > 99999999) throw new Error("추가 가능한 가상 계좌를 모두 사용했습니다.");
+    const sameKind = setupState.accounts.filter(account => account.kind === kind).length;
+    const account = {
+      id: String(number),
+      number: String(number).padStart(8, "0"),
+      kind,
+      defaultName: `${previewLabels[kind]} ${sameKind + 2}`,
+      scope: newScope(),
+    };
+    account.scope.settings[nameKey(kind)] = name;
+    setupState.accounts.push(account);
+    if (!storeSetupState()) {
+      setupState.accounts.pop();
+      throw new Error("이 탭에 가상 계좌를 저장하지 못했습니다. 브라우저 저장 설정을 확인해 주세요.");
+    }
+    return setupUrl(kind, account.id);
+  }
+
+  function listAdditionalAccounts() {
+    return setupState.accounts.map(({ id, defaultName, kind, scope }) => ({
+      id, defaultName, kind,
+      name: scope.settings[nameKey(kind)] || defaultName,
+      configured: scope.linked.includes(kind),
+      href: setupUrl(kind, id),
+    }));
   }
 
   function statusMessage(message, resetEnabled) {
@@ -96,7 +167,7 @@
       },
       prepareConnection(kind, form) {
         const sample = {
-          account: `00000000-${previewProducts[kind]}`,
+          account: `${activeAccount?.number ?? "00000000"}-${previewProducts[kind]}`,
           key: "DEMO_APP_KEY",
           secret: "DEMO_APP_SECRET",
         };
@@ -116,6 +187,11 @@
         }
       },
     };
+    if (setupPreview) Object.assign(window.browserDemoSetup, {
+      addAdditionalAccount,
+      listAdditionalAccounts,
+      accountDefaultName: kind => activeAccount?.kind === kind ? activeAccount.defaultName : undefined,
+    });
   }
 
   function unlinkedPreview(kind) {
@@ -188,6 +264,10 @@
       if (method === "POST" && action === "connect") {
         if (linked) return jsonResponse({ error: "이미 연결된 가상 계좌입니다." }, 409);
         linkedInPreview.add(kind);
+        if (activeScope) {
+          activeScope.linked = [...linkedInPreview];
+          storeSetupState();
+        }
         return jsonResponse({ account: "데모 계좌" });
       }
       if (method === "POST" && action === "reconnect") {
@@ -214,7 +294,19 @@
       const response = await demoRequest(path, options);
       return response.ok ? jsonResponse(previewOverview(await response.json())) : response;
     }
-    return demoRequest(path, options);
+    const response = await demoRequest(path, options);
+    if (activeScope && method === "POST" && response.ok) {
+      if (path === "/api/settings") {
+        const { key } = JSON.parse(options.body);
+        const { entry } = await response.clone().json();
+        activeScope.settings[key] = entry.value;
+        storeSetupState();
+      } else if (path === "/api/preferences") {
+        activeScope.preferences = usPreferences(await response.clone().json());
+        storeSetupState();
+      }
+    }
+    return response;
   }
 
   function readSavedUsPreferences() {
@@ -271,6 +363,12 @@
 
   document.addEventListener("DOMContentLoaded", () => {
     const reset = document.getElementById("browser-demo-reset");
+    if (activeAccount) {
+      for (const link of document.querySelectorAll(".nav-link[data-view], .brand[href='#home']")) {
+        const kind = link.dataset.view || "home";
+        if (kind !== activeAccount.kind) link.href = setupUrl(kind);
+      }
+    }
     function bindPreviewLink(kind, active) {
       const link = document.getElementById(`browser-demo-${kind}-link`);
       const updateHref = () => {
@@ -278,6 +376,7 @@
         target.searchParams.delete("setup");
         target.searchParams.delete("reconnect");
         target.searchParams.delete("invalid-key");
+        target.searchParams.delete("account");
         if (!active) target.searchParams.set(kind, "1");
         link.href = target.href;
       };
@@ -306,6 +405,13 @@
       reset.textContent = reconnectPreview ? "재연결 체험 다시 시작" : "연결 체험 다시 시작";
       reset.addEventListener("click", () => {
         document.body.dataset.browserDemoReset = "true";
+        if (setupPreview) {
+          try { sessionStorage.removeItem(setupStateKey); } catch { /* The state exists only in this page. */ }
+          if (activeAccount) {
+            location.replace(setupUrl(activeAccount.kind));
+            return;
+          }
+        }
         location.reload();
       });
       return;
@@ -341,6 +447,10 @@
     });
   }, { once: true });
 
+  if (setupPreview) window.addEventListener("pageshow", event => {
+    if (event.persisted) location.reload();
+  });
+
   function jsonResponse(body, status = 200) {
     return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
   }
@@ -359,14 +469,17 @@
     finishStartup(false);
   }
 
-  const preferences = isolatedPreview || resetState?.scope === "defaults"
-    ? null : resetState?.preferences ?? readSavedUsPreferences();
+  const preferences = setupPreview ? activeScope.preferences
+    : isolatedPreview || resetState?.scope === "defaults" ? null : resetState?.preferences ?? readSavedUsPreferences();
   const restore = startup.then(async ready => {
-    if (!ready || !preferences) return ready;
-    const response = await demoRequest("/api/preferences", {
+    if (!ready) return false;
+    const requests = Object.entries(activeScope?.settings ?? {}).map(([key, value]) => demoRequest("/api/settings", {
+      method: "POST", headers: apiHeaders, body: JSON.stringify({ key, value, version: 0 }),
+    }));
+    if (preferences) requests.push(demoRequest("/api/preferences", {
       method: "POST", headers: apiHeaders, body: JSON.stringify(preferences),
-    });
-    return response.ok;
+    }));
+    return (await Promise.all(requests)).every(response => response.ok);
   });
 
   try {

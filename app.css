@@ -17,6 +17,8 @@ code { font: .88em ui-monospace, "SF Mono", Menlo, monospace; padding: 2px 5px; 
 .nav-link:hover { background: #edf2ed; color: var(--ink); }
 .nav-link[aria-current="page"] { background: #e3efe7; color: var(--ink); font-weight: 700; }
 .nav-link small { display: block; color: #6f8477; font-size: 10px; font-weight: 400; margin-top: 3px; }
+.nav-link:has(.nav-account-custom:not([hidden])) > span:first-of-type { min-width: 0; max-width: 100%; }
+.nav-account-custom { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar-note { margin-top: auto; padding: 20px 10px 0; border-top: 1px solid var(--border); }
 .sidebar-currency { display: flex; justify-content: space-between; color: #8b978f; font-size: 10px; }
 .sidebar-currency b { color: #657a6b; font-size: 10px; font-weight: 600; letter-spacing: 1px; }
@@ -30,7 +32,7 @@ code { font: .88em ui-monospace, "SF Mono", Menlo, monospace; padding: 2px 5px; 
 .spacer { flex: 1; }
 .account:empty, .toolbar-actions:empty,
 #us-view:has(#plan-view[hidden]) #refresh,
-#us-view:has(#plan-view[hidden]) .toolbar-actions:has(#us-reconnect-open[hidden]) { display: none; }
+#us-view:has(#plan-view[hidden]) .toolbar-actions:has(#us-reconnect-open[hidden]):has(#us-account-name-open[hidden]) { display: none; }
 .account { color: #5d7067; font-size: 11px; letter-spacing: .3px; }
 .badge { font-size: 10px; font-weight: 650; padding: 3px 8px; border-radius: 5px; border: 1px solid var(--border-strong); color: var(--muted); background: var(--surface); white-space: nowrap; }
 .badge.real { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger); }
@@ -52,6 +54,7 @@ code { font: .88em ui-monospace, "SF Mono", Menlo, monospace; padding: 2px 5px; 
 .section-description { margin: 6px 0 0; color: var(--muted); font-size: 13px; }
 .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 14px 24px; flex-wrap: wrap; }
 .toolbar-title { display: grid; gap: 6px; flex: 1 1 300px; min-width: 0; }
+:is(#view-breadcrumb, #portfolio-name, #account-title, #account-name-default, #account-name-notice) { overflow-wrap: anywhere; }
 .page-description { color: var(--muted); font-size: 13px; margin: 0; word-break: keep-all; overflow-wrap: anywhere; }
 .page-meta { font-size: 12px; color: var(--muted); }
 .page-meta:empty { display: none; }
@@ -98,7 +101,7 @@ code { font: .88em ui-monospace, "SF Mono", Menlo, monospace; padding: 2px 5px; 
 .home-coverage-description { font-size: 11px; margin: 7px 0 0; color: #566d60; }
 .home-coverage-pending { font-size: 11px; color: var(--muted); margin: 4px 0 16px; }
 .home-connections { display: flex; flex-wrap: wrap; gap: 7px 11px; }
-.home-connection { display: inline-flex; align-items: center; gap: 5px; color: #60766a; font-size: 10px; text-decoration: none; padding: 3px 0; }
+.home-connection { display: inline-flex; align-items: center; gap: 5px; min-width: 0; overflow-wrap: anywhere; color: #60766a; font-size: 10px; text-decoration: none; padding: 3px 0; }
 .home-connection:hover { text-decoration: underline; }
 .connection-dot { width: 6px; height: 6px; border-radius: 50%; background: #c9d1cb; flex-shrink: 0; }
 .home-connection.ok .connection-dot { background: var(--emerald); }
@@ -112,7 +115,7 @@ code { font: .88em ui-monospace, "SF Mono", Menlo, monospace; padding: 2px 5px; 
 .home-account-icon.us { color: #e8f4ed; background: #285247; }
 .home-account-icon.domestic { color: #375f7e; background: #edf2f7; }
 .home-account-name { flex: 1; min-width: 0; }
-.home-account-name h3 { font-size: 16px; }
+.home-account-name h3 { font-size: 16px; overflow-wrap: anywhere; }
 .home-account-name > span { display: block; margin-top: 3px; font-size: 10px; letter-spacing: .2px; color: #829087; overflow-wrap: anywhere; }
 .home-state { flex-shrink: 0; font-size: 10px; padding: 4px 7px; border-radius: 5px; color: #77867c; background: #f0f3ef; }
 .home-state.ok { background: var(--ok-bg); color: #35745b; }
@@ -302,7 +305,7 @@ dialog::backdrop { background: rgba(16, 34, 27, .4); backdrop-filter: blur(3px);
 .env-banner.demo { background: var(--ok-bg); color: var(--ok); }
 .confirm-label { font-size: 12px; margin-bottom: -7px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 5px; }
-#account-reconnect .input { width: 100%; }
+:is(#account-reconnect, #account-add-form, #account-name-form) .input { width: 100%; }
 .modal .table-wrap { margin-inline: -25px; padding-inline: 25px; max-height: min(340px, 38vh); overflow-y: auto; }
 .confirm-summary { font-size: 13px; font-weight: 600; }
 
