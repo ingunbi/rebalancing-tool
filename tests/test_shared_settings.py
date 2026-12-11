@@ -18,11 +18,51 @@ def test_store_survives_new_app_and_preserves_independent_keys(tmp_path):
     assert settings.load(path)[settings.MENU]['value']==menu
     assert settings.path_for(path).stat().st_mode & 0o777 == 0o600
 
+
+def test_account_names_are_versioned_independently_of_connection_and_target_data(tmp_path):
+    targets = tmp_path / 'targets.yaml'
+    credentials = tmp_path / '.env'
+    targets.write_text('example targets\n')
+    credentials.write_text('example connection\n')
+    draft = 'balance.isa.draft.v1.demo.데모 계좌'
+    draft_entry = settings.save(targets, draft, {'targets': [{'symbol': '411060', 'weight': 31}]}, 0)
+    app = web.WebApp(targets_path=targets, broker_factory=web.demo_factory(), token='test', allowed_hosts={'localhost'})
+    headers = {'Host': 'localhost', 'X-Rebalancer-Token': 'test'}
+    names = {'us': '달러 투자', 'domestic': '메인 계좌', 'isa': '💼' * 32, 'pension': '연금 투자', 'irp': '퇴직금'}
+
+    for kind, name in names.items():
+        key = f'balance.account-name.v1.{kind}'
+        body = json.dumps({'key': key, 'value': f' {name} ', 'version': 0}).encode()
+        response = app.handle('POST', '/api/settings', headers, body)
+        assert response.status == 200
+        assert json.loads(response.body)['entry'] == {'value': name, 'version': 1}
+
+    us_key = 'balance.account-name.v1.us'
+    assert settings.save(targets, us_key, '  ', 1) == {'value': '', 'version': 2}
+    with pytest.raises(settings.Conflict):
+        settings.save(targets, us_key, '다른 기기의 이름', 1)
+    response = app.handle('GET', '/api/settings', headers)
+    entries = json.loads(response.body)['entries']
+    assert entries[draft] == draft_entry
+    assert entries[us_key] == {'value': '', 'version': 2}
+    assert all(entries[f'balance.account-name.v1.{kind}']['value'] == name
+               for kind, name in names.items() if kind != 'us')
+    assert targets.read_text() == 'example targets\n'
+    assert credentials.read_text() == 'example connection\n'
+
+
 @pytest.mark.parametrize('key,value',[
     ('password','secret'),
     (settings.MENU,['home']*6),
     (settings.MENU,[{}]*6),
     ('balance.isa.draft.v1.real.12****34-01',{'targets':[{'symbol':'411060','weight':101}]}),
+    ('balance.account-name.v1.home', '홈 별명'),
+    ('balance.account-name.v1.us', ['미국주식']),
+    ('balance.account-name.v1.us', '💼' * 33),
+    ('balance.account-name.v1.us', '미국주식\n'),
+    ('balance.account-name.v1.us', '미국\x7f주식'),
+    ('balance.account-name.v1.us', '미국\u2028주식'),
+    ('balance.account-name.v1.us', '\ud800'),
 ])
 def test_invalid_setting_never_creates_file(tmp_path,key,value):
     path=tmp_path/'targets.yaml'

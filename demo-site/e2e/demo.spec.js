@@ -334,21 +334,45 @@ test('first-connection demo opens all five forms with isolated sample accounts',
   expect(Object.keys(ordinaryDemoPreferences)).toHaveLength(2);
   await expect(page.locator('#browser-demo-setup-link')).toHaveAttribute('href', /[?]setup=1(?:#|$)/);
 
-  await page.goto('/demo.html?setup=1#us');
+  await page.goto('/demo.html?setup=1#home');
   await expect(page.getByRole('button', { name: '연결 체험 다시 시작', exact: true })).toBeEnabled({ timeout: 45_000 });
+  const setupNames = { us: '첫 해외 계좌', isa: '첫 절세 계좌' };
+  const addAccount = page.locator('#home-view').getByRole('button', { name: /계좌 추가$/ });
+  const addDialog = page.getByRole('dialog', { name: '계좌 추가', exact: true });
+  const addType = addDialog.getByRole('combobox', { name: '계좌 유형', exact: true });
+  const addName = addDialog.getByRole('textbox', { name: '계좌 이름', exact: true });
 
   for (const [view, productCode] of [['us', '01'], ['domestic', '01'], ['isa', '01'], ['pension', '22'], ['irp', '29']]) {
     await test.step(view, async () => {
       const us = view === 'us';
-      if (!us) await selectAccount(view);
+      if (!us) await selectAccount('home');
+      await addAccount.click();
+      await expect(addDialog).toBeVisible();
+      await addType.selectOption(view);
+      const chosenName = setupNames[view] || '';
+      await addName.fill(chosenName);
+      await addDialog.getByRole('button', { name: '계좌 추가', exact: true }).click();
+      await expect(addDialog).toBeHidden();
       await expect(page).toHaveURL(new RegExp(`[?]setup=1#${view}$`));
       const prefix = us ? 'us-connect' : 'pension-connect';
       const form = page.locator(`#${prefix}`);
       const accountNumber = form.locator(`#${prefix}-account`);
       const appKey = form.locator(`#${prefix}-key`);
       const appSecret = form.locator(`#${prefix}-secret`);
+      const accountName = form.getByRole('textbox', { name: '계좌 이름', exact: true });
       const environment = form.getByRole('combobox', { name: '거래 환경' });
+      const connectedView = page.locator(us ? '#plan-view' : '#account-data');
       await expect(form).toBeVisible();
+      await expect(connectedView).toBeHidden();
+      if (us) {
+        await selectAccount('home');
+        const added = page.locator('#home-accounts [data-kind="us"]');
+        await expect(added).toContainText('추가됨 · API 연결 전');
+        await added.getByRole('link', { name: `${chosenName} API 연결`, exact: true }).click();
+        await expect(form).toBeVisible();
+      }
+      await expect(accountName).toBeEditable();
+      await expect(accountName).toHaveValue(chosenName);
       await expect(accountNumber).toHaveValue(`00000000-${productCode}`);
       await expect(appKey).toHaveValue('DEMO_APP_KEY');
       await expect(appSecret).toHaveValue('DEMO_APP_SECRET');
@@ -363,9 +387,15 @@ test('first-connection demo opens all five forms with isolated sample accounts',
         await expect(environment).toBeHidden();
       }
 
+      const connectedName = us ? '수정한 첫 해외 계좌' : chosenName;
+      if (us) await accountName.fill(connectedName);
       await form.locator('button[type="submit"]').click();
       await expect(form).toBeHidden();
-      await expect(page.locator(us ? '#plan-view' : '#account-data')).toBeVisible();
+      await expect(connectedView).toBeVisible();
+      if (connectedName) {
+        await expect(page.locator(`.nav-link[data-view="${view}"]`)).toContainText(connectedName);
+        await expect(page.locator(us ? '#portfolio-name' : '#account-title')).toContainText(connectedName);
+      }
 
       if (us) {
         await expect(usWeight).toHaveValue(/^50(?:\.0+)?$/);
@@ -394,9 +424,196 @@ test('first-connection demo opens all five forms with isolated sample accounts',
 
   await selectAccount('us');
   await expect(usWeight).toHaveValue('45');
+  await expect(page.locator('.nav-link[data-view="us"]')).toContainText('미국주식');
+  await expect(page.locator('.nav-link[data-view="us"]')).not.toContainText('첫 해외 계좌');
+  await expect(page.locator('.nav-link[data-view="isa"]')).not.toContainText('첫 절세 계좌');
   await selectAccount('domestic');
   await expect(krLimit).toHaveValue('1,234');
   expect(await demoPreferences()).toEqual(ordinaryDemoPreferences);
+  expect(unexpectedRequests).toEqual([]);
+});
+
+test('first-connection demo keeps two accounts of the same type and their targets separate', async ({ page, baseURL }) => {
+  const unexpectedRequests = await openDemo(page, baseURL, 'us');
+  const ordinaryWeight = '47';
+  const editor = page.locator('#preferences-form');
+  const weight = editor.getByLabel('SPYM 목표 비중 (%)', { exact: true });
+  const saveTargets = editor.getByRole('button', { name: '저장하고 다시 비교', exact: true });
+  const editorMessage = editor.locator('#editor-message');
+  const navHome = page.locator('.nav-link[data-view="home"]');
+  const addAccount = page.locator('#home-view').getByRole('button', { name: /계좌 추가$/ });
+  const addDialog = page.getByRole('dialog', { name: '계좌 추가', exact: true });
+  const form = page.locator('#us-connect');
+  const accountNumber = form.locator('#us-connect-account');
+  const accountCards = page.locator('#home-accounts .home-account-card[data-kind="us"]');
+  const cardNamed = name => accountCards.filter({ has: page.getByRole('heading', { name, exact: true }) });
+  const firstName = '장기 해외 주식';
+  const initialSecondName = '단기 해외 주식';
+  const secondName = '비상금 해외 주식';
+
+  const saveWeight = async next => {
+    await weight.fill(next);
+    await saveTargets.click();
+    await expect(editorMessage).toHaveText('설정을 저장하고 다시 비교했습니다.');
+  };
+  const openNewAccount = async name => {
+    await addAccount.click();
+    await expect(addDialog).toBeVisible();
+    await addDialog.getByRole('combobox', { name: '계좌 유형', exact: true }).selectOption('us');
+    await addDialog.getByRole('textbox', { name: '계좌 이름', exact: true }).fill(name);
+    await addDialog.getByRole('button', { name: '계좌 추가', exact: true }).click();
+    await expect(form).toBeVisible();
+    await expect(form.getByRole('textbox', { name: '계좌 이름', exact: true })).toHaveValue(name);
+  };
+  const connect = async name => {
+    await form.locator('button[type="submit"]').click();
+    await expect(form).toBeHidden();
+    await expect(page.locator('#portfolio-name')).toContainText(name);
+    await expect(page.locator('#plan-view')).toBeVisible();
+  };
+
+  await saveWeight(ordinaryWeight);
+  await page.goto('/demo.html?setup=1#home');
+  await expect(page.getByRole('button', { name: '연결 체험 다시 시작', exact: true })).toBeEnabled({ timeout: 45_000 });
+  await openNewAccount(firstName);
+  await expect(page).toHaveURL(/[?]setup=1#us$/);
+  await expect(accountNumber).toHaveValue('00000000-01');
+  await connect(firstName);
+  await expect(weight).toHaveValue(/^50(?:\.0+)?$/);
+  await saveWeight('45');
+
+  await navHome.click();
+  await openNewAccount(initialSecondName);
+  await expect(page).toHaveURL(/[?]setup=1&account=[^#]+#us$/);
+  await expect(accountNumber).toHaveValue(/^\d{8}-01$/);
+  await expect(accountNumber).not.toHaveValue('00000000-01');
+  await expect(accountNumber).toHaveJSProperty('readOnly', true);
+  const secondAccountId = new URL(page.url()).searchParams.get('account');
+  expect(secondAccountId).toBeTruthy();
+  await connect(initialSecondName);
+  await expect(weight).toHaveValue(/^50(?:\.0+)?$/);
+  await saveWeight('42');
+
+  await page.getByRole('button', { name: '계좌 이름 수정', exact: true }).click();
+  const rename = page.getByRole('dialog', { name: '계좌 이름 수정', exact: true });
+  const nameField = rename.getByRole('textbox', { name: '계좌 이름', exact: true });
+  await expect(nameField).toHaveValue(initialSecondName);
+  await nameField.fill(secondName);
+  await rename.getByRole('button', { name: '이름 저장', exact: true }).click();
+  await expect(rename).toBeHidden();
+  await expect(page.locator('#portfolio-name')).toContainText(secondName);
+
+  await navHome.click();
+  await expect(accountCards).toHaveCount(2);
+  await expect(cardNamed(firstName)).toBeVisible();
+  await expect(cardNamed(secondName)).toHaveAttribute('data-account-id', secondAccountId);
+  await cardNamed(firstName).getByRole('link').click();
+  await expect(page).toHaveURL(/[?]setup=1#us$/);
+  await expect(page.locator('#portfolio-name')).toContainText(firstName);
+  await expect(weight).toHaveValue('45');
+
+  await navHome.click();
+  await cardNamed(secondName).getByRole('link').click();
+  await expect(page.locator('#portfolio-name')).toContainText(secondName);
+  expect(new URL(page.url()).searchParams.get('account')).toBe(secondAccountId);
+  await expect(weight).toHaveValue('42');
+
+  await page.goto('/demo.html#us');
+  await expect(weight).toHaveValue(ordinaryWeight, { timeout: 45_000 });
+  await navHome.click();
+  await expect(accountCards).toHaveCount(1);
+  await expect(cardNamed(firstName)).toHaveCount(0);
+  await expect(cardNamed(secondName)).toHaveCount(0);
+  expect(unexpectedRequests).toEqual([]);
+});
+
+test('demo saves editable display names for all five accounts without changing the accounts or targets', async ({ page, baseURL }) => {
+  const unexpectedRequests = await openDemo(page, baseURL, 'us');
+  const accounts = [
+    ['us', '미국주식', '해외 장기 운용'],
+    ['domestic', '국내주식', '국내 배당 운용'],
+    ['isa', 'ISA', '중기 절세 운용'],
+    ['pension', '연금저축', '개인 은퇴 준비'],
+    ['irp', '퇴직연금 IRP', '퇴직금 운용'],
+  ];
+  const nav = kind => page.locator(`.nav-link[data-view="${kind}"]`);
+  const title = kind => page.locator(kind === 'us' ? '#portfolio-name' : '#account-title');
+  const editName = page.getByRole('button', { name: '계좌 이름 수정', exact: true });
+  const dialog = page.getByRole('dialog', { name: '계좌 이름 수정', exact: true });
+  const accountName = dialog.getByRole('textbox', { name: '계좌 이름', exact: true });
+  const saveName = dialog.getByRole('button', { name: '이름 저장', exact: true });
+  const currentTargets = kind => page.locator(kind === 'us' ? '#weight-inputs' : '#irp-targets').evaluate((container, accountKind) => ({
+    symbols: [...container.querySelectorAll('.weight-symbol')].map(symbol => symbol.textContent),
+    weights: [...container.querySelectorAll(accountKind === 'us' ? 'input[data-symbol]' : 'input[data-field="weight"]')]
+      .map(field => Number(field.value)),
+  }), kind);
+  const usEditor = page.locator('#preferences-form');
+  const usWeight = usEditor.getByLabel('SPYM 목표 비중 (%)', { exact: true });
+
+  await usWeight.fill('46');
+  await usEditor.getByRole('button', { name: '저장하고 다시 비교', exact: true }).click();
+  await expect(usEditor.locator('#editor-message')).toHaveText('설정을 저장하고 다시 비교했습니다.');
+
+  const savedTargets = new Map();
+  for (const [kind, defaultName, alias] of accounts) {
+    await test.step(kind, async () => {
+      await nav(kind).click();
+      await expect(nav(kind)).toHaveAttribute('aria-current', 'page');
+      await expect(nav(kind)).toContainText(defaultName);
+      await expect(title(kind)).toContainText(kind === 'us' ? '데모 포트폴리오' : defaultName);
+      const editor = page.locator(kind === 'us' ? '#preferences-form' : '#irp-form');
+      const firstWeight = editor.locator(kind === 'us' ? '#weight-inputs input[data-symbol]' : '#irp-targets input[data-field="weight"]').first();
+      await expect(firstWeight).toBeVisible();
+      await expect(firstWeight).toBeEnabled();
+      savedTargets.set(kind, await currentTargets(kind));
+      const accountBefore = await page.locator('#account').textContent();
+
+      await editName.click();
+      await expect(dialog).toBeVisible();
+      await accountName.fill(alias);
+      await saveName.click();
+      await expect(dialog).toBeHidden();
+      await expect(nav(kind)).toContainText(alias);
+      await expect(nav(kind)).toHaveAttribute('href', `#${kind}`);
+      await expect(title(kind)).toContainText(alias);
+      await expect(page).toHaveURL(new RegExp(`#${kind}$`));
+      await expect(page.locator('#account')).toHaveText(accountBefore);
+      await expect.poll(() => currentTargets(kind)).toEqual(savedTargets.get(kind));
+    });
+  }
+
+  await nav('home').click();
+  await page.reload();
+  for (const [kind, , alias] of accounts) {
+    await expect(nav(kind)).toContainText(alias, { timeout: 45_000 });
+    const card = page.locator(`#home-accounts [data-kind="${kind}"]`);
+    await expect(card.getByRole('heading', { name: alias, exact: true })).toBeVisible();
+    await expect(card.getByRole('link', { name: `${alias} 상세 보기` })).toHaveAttribute('href', `#${kind}`);
+  }
+
+  await nav('us').click();
+  await expect(usWeight).toHaveValue('46');
+  await editName.click();
+  await expect(accountName).toHaveValue('해외 장기 운용');
+  await accountName.fill('두 번째 해외 이름');
+  await saveName.click();
+  await expect(title('us')).toContainText('두 번째 해외 이름');
+  await expect(usWeight).toHaveValue('46');
+
+  await nav('isa').click();
+  await expect(nav('isa')).toHaveAttribute('aria-current', 'page');
+  await editName.click();
+  await expect(accountName).toHaveValue('중기 절세 운용');
+  await accountName.clear();
+  await saveName.click();
+  await expect(dialog).toBeHidden();
+  await expect(title('isa')).toContainText('ISA');
+  await expect.poll(() => currentTargets('isa')).toEqual(savedTargets.get('isa'));
+
+  await page.reload();
+  await expect(nav('us')).toContainText('두 번째 해외 이름', { timeout: 45_000 });
+  await expect(title('isa')).toContainText('ISA');
+  await expect(nav('isa')).not.toContainText('중기 절세 운용');
   expect(unexpectedRequests).toEqual([]);
 });
 

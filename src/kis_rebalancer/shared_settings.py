@@ -9,6 +9,8 @@ from . import irp_plan
 
 MENU = 'balance.navigation-order.v1'
 KINDS = ['home', 'us', 'domestic', 'pension', 'irp', 'isa']
+ACCOUNT_NAME = re.compile(r'balance\.account-name\.v1\.(us|domestic|isa|pension|irp)')
+ACCOUNT_NAME_CONTROL = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]')
 DRAFT = re.compile(r'balance\.(domestic|pension|irp|isa)\.draft\.v1\.(?:(real|mock)\.[0-9*\-]{1,40}|demo\.데모 계좌)')
 
 
@@ -21,6 +23,13 @@ def validate(key, value):
         if not isinstance(value, list) or len(value) != len(KINDS) or not all(isinstance(v,str) for v in value) or set(value) != set(KINDS):
             raise ConfigError('메뉴 순서에는 모든 메뉴를 한 번씩 포함하세요.')
         return value
+    if isinstance(key, str) and ACCOUNT_NAME.fullmatch(key):
+        if not isinstance(value, str) or ACCOUNT_NAME_CONTROL.search(value):
+            raise ConfigError('계좌 이름은 한 줄의 텍스트로 입력하세요.')
+        name = value.strip()
+        if len(name) > 32:
+            raise ConfigError('계좌 이름은 32자 이내로 입력하세요.')
+        return name
     if not isinstance(key, str) or not DRAFT.fullmatch(key):
         raise ConfigError('지원하지 않는 설정 항목입니다.')
     if not isinstance(value, dict):
