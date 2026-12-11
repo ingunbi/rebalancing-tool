@@ -52,6 +52,7 @@
 
   <main id="main-content" class="page" tabindex="-1">
     <div id="auth-expired" class="callout warn" role="alert" hidden>로그인 시간이 만료되었습니다. <a href="/login">다시 로그인</a>해 주세요. 주문은 자동으로 다시 보내지 않습니다.</div>
+    <p id="reconnect-notice" class="callout info" role="status" hidden></p>
     <section id="home-view" class="workspace-view" aria-labelledby="home-title">
       <header class="toolbar">
         <div class="toolbar-title">
@@ -117,6 +118,7 @@
           <span id="plan-meta" class="page-meta"></span>
         </div>
         <div class="toolbar-actions">
+          <button id="us-reconnect-open" class="btn" type="button" aria-haspopup="dialog" hidden>API 키 다시 연결</button>
           <button id="refresh" class="btn" type="button">다시 계산</button>
         </div>
       </header>
@@ -412,6 +414,7 @@
         </div>
         <div class="toolbar-actions">
           <span id="account-capability" class="view-only-badge"></span>
+          <button id="account-reconnect-open" class="btn" type="button" aria-haspopup="dialog" hidden>API 키 다시 연결</button>
           <button id="account-refresh" class="btn" type="button">다시 계산</button>
         </div>
       </header>
@@ -724,6 +727,25 @@
       <p id="fills-status" class="editor-explanation" role="status"></p><div id="fills-groups"></div>
     </section>
   </main>
+
+  <dialog id="reconnect-dialog" aria-labelledby="reconnect-title" aria-describedby="reconnect-account">
+    <form id="account-reconnect" class="modal" method="dialog" autocomplete="off">
+      <h2 id="reconnect-title">API 키 다시 연결</h2>
+      <p id="reconnect-account" class="confirm-summary"></p>
+      <p id="reconnect-shared" class="callout info" hidden></p>
+      <label class="editor-field" for="reconnect-key"><span>새 App Key</span>
+        <input id="reconnect-key" class="input" type="password" maxlength="512" autocomplete="new-password" spellcheck="false" required>
+      </label>
+      <label class="editor-field" for="reconnect-secret"><span>새 App Secret</span>
+        <input id="reconnect-secret" class="input" type="password" maxlength="512" autocomplete="new-password" spellcheck="false" required>
+      </label>
+      <p id="reconnect-error" class="callout danger" role="alert" hidden></p>
+      <div class="modal-actions">
+        <button id="reconnect-cancel" class="btn" type="button">취소</button>
+        <button id="reconnect-submit" class="btn primary" type="submit">새 키 확인하고 연결</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="order-change-dialog" aria-labelledby="order-change-title">
     <div class="modal">

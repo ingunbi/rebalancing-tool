@@ -399,3 +399,77 @@ test('first-connection demo opens all five forms with isolated sample accounts',
   expect(await demoPreferences()).toEqual(ordinaryDemoPreferences);
   expect(unexpectedRequests).toEqual([]);
 });
+
+test('demo replaces sample API keys on all five linked accounts without changing saved targets', async ({ page, baseURL }) => {
+  const unexpectedRequests = await openDemo(page, baseURL, 'us');
+  const usEditor = page.locator('#preferences-form');
+  const krEditor = page.locator('#irp-form');
+  const usWeight = usEditor.getByLabel('SPYM 목표 비중 (%)', { exact: true });
+  const save = editor => editor.getByRole('button', { name: '저장하고 다시 비교', exact: true }).click();
+  const navigate = view => page.locator(`.nav-link[data-view="${view}"]`).click();
+  const storedPreferences = () => page.evaluate(() => Object.fromEntries(
+    Object.entries(localStorage).filter(([key]) => key === 'balance.public-demo.us-preferences.v1' || key.includes('.draft.v1.')),
+  ));
+
+  await usWeight.fill('46');
+  await save(usEditor);
+  await expect(usEditor.locator('#editor-message')).toHaveText('설정을 저장하고 다시 비교했습니다.');
+  await navigate('domestic');
+  await krEditor.locator('#irp-buy-limit').fill('1234');
+  await save(krEditor);
+  await expect(krEditor.locator('#irp-message')).toContainText('설정을 서버에 저장했습니다.');
+  const ordinaryPreferences = await storedPreferences();
+  expect(Object.keys(ordinaryPreferences)).toHaveLength(2);
+  await expect(page.locator('#browser-demo-reconnect-link')).toHaveAttribute('href', /[?]reconnect=1(?:#|$)/);
+
+  await page.goto('/demo.html?reconnect=1#us');
+  const dialog = page.getByRole('dialog', { name: 'API 키 다시 연결' });
+  for (const view of ['us', 'domestic', 'isa', 'pension', 'irp']) {
+    await test.step(view, async () => {
+      const us = view === 'us';
+      if (!us) await navigate(view);
+      const nav = page.locator(`.nav-link[data-view="${view}"]`);
+      await expect(nav).toHaveAttribute('aria-current', 'page');
+      const editor = us ? usEditor : krEditor;
+      const weights = editor.locator(us ? '#weight-inputs input[data-symbol]' : '#irp-targets input[data-field="weight"]');
+      const symbols = editor.locator(us ? '#weight-inputs .weight-symbol' : '#irp-targets .weight-symbol');
+      const weight = weights.first();
+      await expect(weight).toBeEnabled();
+      const previous = Number(await weight.inputValue());
+      expect(previous).toBeGreaterThan(1);
+      const chosen = String(previous - 1);
+      await weight.fill(chosen);
+      await save(editor);
+      await expect(editor.locator(us ? '#editor-message' : '#irp-message')).toContainText(
+        us ? '저장하고 다시 비교했습니다.' : '설정을 서버에 저장했습니다.',
+      );
+      const before = { weights: await weights.evaluateAll(fields => fields.map(field => field.value)),
+        symbols: await symbols.allTextContents() };
+
+      await page.locator(us ? '#us-reconnect-open' : '#account-reconnect-open').click();
+      await expect(dialog.locator('#reconnect-account')).toContainText('데모 계좌');
+      await expect(dialog.locator('#reconnect-key')).toHaveValue('DEMO_RECONNECTED_APP_KEY');
+      await expect(dialog.locator('#reconnect-secret')).toHaveValue('DEMO_RECONNECTED_APP_SECRET');
+      await expect(dialog.locator('#reconnect-key')).toHaveJSProperty('readOnly', true);
+      await expect(dialog.locator('#reconnect-secret')).toHaveJSProperty('readOnly', true);
+      await dialog.getByRole('button', { name: '새 키 확인하고 연결', exact: true }).click();
+      await expect(dialog).toBeHidden();
+      await expect(page.locator('#reconnect-notice')).toContainText('API 키를 다시 연결했습니다.');
+      await expect(page.locator('#reconnect-key')).toHaveValue('');
+      await expect(page.locator('#reconnect-secret')).toHaveValue('');
+      await expect(weight).toHaveValue(chosen);
+      await expect(weight).toBeEnabled();
+      expect(await weights.evaluateAll(fields => fields.map(field => field.value))).toEqual(before.weights);
+      expect(await symbols.allTextContents()).toEqual(before.symbols);
+    });
+  }
+
+  await page.locator('#browser-demo-reconnect-link').click();
+  await expect(page).toHaveURL(/\/demo\.html#irp$/);
+  await navigate('us');
+  await expect(usWeight).toHaveValue('46');
+  await navigate('domestic');
+  await expect(krEditor.locator('#irp-buy-limit')).toHaveValue('1,234');
+  expect(await storedPreferences()).toEqual(ordinaryPreferences);
+  expect(unexpectedRequests).toEqual([]);
+});

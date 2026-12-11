@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -17,9 +18,9 @@ from zoneinfo import ZoneInfo
 import requests
 
 from .config import (
-    LINKED_ACCOUNTS, ConfigError, Credentials, account_connection_credentials, linked_account_fields,
-    load_domestic_credentials as load_credentials, load_linked_credentials, read_account_credentials,
-    save_account_credentials,
+    LINKED_ACCOUNTS, AccountConnection, ConfigError, Credentials, account_connection_credentials, linked_account_fields,
+    load_domestic_credentials as load_credentials, load_linked_credentials, read_account_connection,
+    read_account_credentials, save_account_credentials, save_reconnected_credentials,
 )
 from .kis_client import KISClient, KISError
 from .demo import DemoDomesticBroker
@@ -373,8 +374,46 @@ class AccountProvider:
         credentials = account_connection_credentials(kind, key, secret, account, data.get("env"))
         if not self.connection_open(kind):
             raise ConfigError("이미 계좌가 연결돼 있습니다. 화면을 새로고침해 확인하세요.")
+        self._verify_connection(kind, credentials)
+        try:
+            save_account_credentials(self.env_file, kind, credentials)
+        except OSError:
+            raise ConfigError("서버에서 계좌 연결 정보를 저장하지 못했습니다.") from None
+        return {"account": credentials.masked_account}
+
+    def account_connection(self, kind: str) -> AccountConnection | None:
+        if self.demo or kind not in self.connection_kinds:
+            return None
+        try:
+            return read_account_connection(self.env_file, kind)
+        except OSError:
+            raise ConfigError("서버에서 계좌 연결 정보를 읽지 못했습니다.") from None
+
+    def reconnect_account(self, kind: str, connection: AccountConnection, data: dict) -> dict:
+        if self.demo or kind not in self.connection_kinds:
+            raise ConfigError("계좌 다시 연결을 지원하지 않습니다.")
+        if connection.reconnect_reason:
+            raise ConfigError(connection.reconnect_reason)
+        fields = ("app_key", "app_secret")
+        if set(data) != set(fields) or any(not isinstance(data[field], str) for field in fields):
+            raise ConfigError("새 App Key와 App Secret을 입력해 주세요.")
+        key, secret = (data[field].strip() for field in fields)
+        if not all(re.fullmatch(r"[!-~]{1,512}", value) for value in (key, secret)):
+            raise ConfigError("App Key와 App Secret을 공백 없이 입력해 주세요.")
+        credentials = replace(connection.credentials, app_key=key, app_secret=secret)
+        self._verify_connection(kind, credentials, fresh_token=True)
+        try:
+            save_reconnected_credentials(self.env_file, connection, key, secret)
+        except OSError:
+            raise ConfigError("서버에서 계좌 연결 정보를 저장하지 못했습니다.") from None
+        return {"account": credentials.masked_account}
+
+    def _verify_connection(self, kind: str, credentials: Credentials, *, fresh_token: bool = False) -> None:
         try:
             client = self.client_factory(credentials)
+            if fresh_token:
+                # A cached token keyed by the old credentials cannot verify a replacement secret.
+                client.token(force=True)
             if kind == "us":
                 from .kis import KISOverseasBroker
 
@@ -388,11 +427,8 @@ class AccountProvider:
             raise ConfigError("한투에서 잔고를 확인하지 못했습니다. 계좌번호와 해당 계좌의 API 키를 확인해 주세요.") from None
         except requests.RequestException:
             raise ConfigError("한투에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요.") from None
-        try:
-            save_account_credentials(self.env_file, kind, credentials)
         except OSError:
-            raise ConfigError("서버에서 계좌 연결 정보를 저장하지 못했습니다.") from None
-        return {"account": credentials.masked_account}
+            raise ConfigError("서버에서 한투 인증 정보를 확인하지 못했습니다.") from None
 
     def execution_client(self, kind):
         if kind not in self.kinds:

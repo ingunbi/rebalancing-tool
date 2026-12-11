@@ -2,10 +2,12 @@
 
 import json
 import os
+from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
-from kis_rebalancer import config, web
+from kis_rebalancer import config, kr_orders, web
 from kis_rebalancer.domestic import (
     BALANCE_PATH, PENSION_BALANCE_PATH, PENSION_BALANCE_TR, AccountProvider, PensionBalanceReader,
 )
@@ -25,6 +27,8 @@ IRP = {"KIS_IRP_APP_KEY": "IRP_TEST_KEY", "KIS_IRP_APP_SECRET": "IRP_TEST_SECRET
        "KIS_IRP_ACCOUNT": "66667777-29"}
 ISA = {"KIS_ISA_APP_KEY": "ISA_TEST_KEY", "KIS_ISA_APP_SECRET": "ISA_TEST_SECRET",
        "KIS_ISA_ACCOUNT": "88889999-01"}
+DOMESTIC = {"KIS_DOMESTIC_ENV": "mock", "KIS_DOMESTIC_APP_KEY": "DOMESTIC_TEST_KEY",
+            "KIS_DOMESTIC_APP_SECRET": "DOMESTIC_TEST_SECRET", "KIS_DOMESTIC_ACCOUNT": "11223344-01"}
 
 
 @pytest.fixture(autouse=True)
@@ -46,6 +50,11 @@ class FakeClient:
         self.credentials = credentials
         self.pages = list(pages)
         self.calls = []
+        self.token_refreshes = []
+
+    def token(self, *, force=False):
+        self.token_refreshes.append(force)
+        return "FIXTURE_TOKEN"
 
     def request(self, method, path, tr_id, **kwargs):
         assert method == "GET", "linked accounts are read-only"
@@ -168,7 +177,150 @@ def test_signed_in_demo_never_accepts_connection_credentials(tmp_path):
     for kind in AccountProvider.connection_kinds:
         payload = b'{"account":"11223344-01","app_key":"FAKE","app_secret":"FAKE","env":"mock"}'
         assert app.handle("POST", f"/api/accounts/{kind}/connect", headers, payload).status == 403
+        assert app.handle("POST", f"/api/accounts/{kind}/reconnect", headers, b"{}").status == 403
+        assert not json.loads(app.handle("GET", f"/api/accounts/{kind}/connection", headers).body)["can_reconnect"]
     assert not path.exists()
+
+
+def reconnect_app(tmp_path, provider):
+    auth = PasswordAuth(hash_password("test password"))
+    app = web.WebApp(targets_path=tmp_path / "targets.yaml", broker_factory=web.kis_factory(provider.env_file),
+                     account_provider=provider, token="test", log_dir=tmp_path / "logs",
+                     allowed_hosts={HOST}, auth=auth)
+    headers = {"Host": HOST, "Origin": f"http://{HOST}", "X-Rebalancer-Token": "test",
+               "Cookie": f"{COOKIE_NAME}={auth.login('test password')}"}
+    return app, headers
+
+
+@pytest.mark.parametrize("kind, prefix, balance_path", [
+    ("us", "KIS", "/uapi/overseas-stock/v1/trading/inquire-balance"),
+    ("domestic", "KIS_DOMESTIC", BALANCE_PATH),
+    ("isa", "KIS_ISA", BALANCE_PATH),
+    ("pension", "KIS_PENSION", BALANCE_PATH),
+    ("irp", "KIS_IRP", PENSION_BALANCE_PATH),
+])
+def test_reconnect_keeps_identity_and_saved_targets_and_checks_new_credentials(
+        tmp_path, kind, prefix, balance_path):
+    path = write_env(tmp_path, {"KIS_ENV": "real"}, DOMESTIC, ISA, PENSION, IRP)
+    settings = {tmp_path / name: f"fixture for {name}".encode()
+                for name in ("targets.yaml", "targets.yaml.web.json", "targets.yaml.shared.web.json")}
+    for file, contents in settings.items():
+        file.write_bytes(contents)
+    original = path.read_bytes()
+    before = config.read_account_credentials(path, kind)
+    page = (([], {}) if kind == "us" else
+            ({"output1": [], "output2": [{"dnca_tot_amt": "0", "tot_evlu_amt": "0"}]}, {}))
+    provider, clients = provider_with(path, [page])
+    app, headers = reconnect_app(tmp_path, provider)
+    stale_plan = object()
+    app.latest = stale_plan
+    app.kr_orders.plans[kind] = stale_plan
+    app.order_changes.tickets["stale"] = SimpleNamespace(kind=kind)
+    endpoint = f"/api/accounts/{kind}"
+
+    assert app.handle("GET", endpoint + "/connection", {**headers, "Cookie": ""}).status == 401
+    metadata = app.handle("GET", endpoint + "/connection", headers)
+    assert json.loads(metadata.body) == {"can_reconnect": True, "account": before.masked_account, "shared_with": None}
+    assert not clients and path.read_bytes() == original
+
+    body = json.dumps({"app_key": before.app_key, "app_secret": "REPLACEMENT_TEST_SECRET"}).encode()
+    assert app.handle("POST", endpoint + "/reconnect", {**headers, "Origin": "https://wrong.test"}, body).status == 403
+    assert app.handle("POST", endpoint + "/reconnect", {**headers, "X-Rebalancer-Token": ""}, body).status == 403
+    assert app.handle("POST", endpoint + "/reconnect", headers,
+                      b'{"app_key":"TEST_KEY","app_secret":"TEST_SECRET","account":"00000000-01"}').status == 400
+    assert not clients and path.read_bytes() == original
+
+    response = app.handle("POST", endpoint + "/reconnect", headers, body)
+    assert response.status == 200 and json.loads(response.body) == {"account": before.masked_account}
+    (client,) = clients
+    assert client.token_refreshes == [True]
+    [(checked_path, _, params, _)] = client.calls
+    assert (checked_path, params["CANO"], params["ACNT_PRDT_CD"]) == (balance_path, before.account_no, before.product_code)
+    assert config.read_account_credentials(path, kind) == replace(before, app_secret="REPLACEMENT_TEST_SECRET")
+    writable = (f"{prefix}_APP_KEY=".encode(), f"{prefix}_APP_SECRET=".encode())
+    unchanged_lines = lambda contents: [line for line in contents.splitlines() if not line.startswith(writable)]
+    assert unchanged_lines(path.read_bytes()) == unchanged_lines(original)
+    assert all(file.read_bytes() == contents for file, contents in settings.items())
+    assert kind not in app.kr_orders.plans and "stale" not in app.order_changes.tickets
+    assert app.latest is (None if kind == "us" else stale_plan)
+
+
+def test_failed_shared_reconnection_keeps_existing_keys_and_reports_shared_source(tmp_path):
+    path = write_env(tmp_path)
+    original = path.read_bytes()
+    provider, clients = provider_with(path, [KISError("DENIED", "SECRET_SHOULD_NOT_LEAK", "VTTC8434R")])
+    app, headers = reconnect_app(tmp_path, provider)
+
+    for kind, sibling in [("us", "domestic"), ("domestic", "us")]:
+        result = app.handle("GET", f"/api/accounts/{kind}/connection", headers)
+        assert json.loads(result.body) == {"can_reconnect": True, "account": "12****78-01", "shared_with": sibling}
+    response = app.handle("POST", "/api/accounts/domestic/reconnect", headers,
+                          b'{"app_key":"FAILED_TEST_KEY","app_secret":"FAILED_TEST_SECRET"}')
+    assert response.status == 400 and b"SECRET_SHOULD_NOT_LEAK" not in response.body
+    assert clients[0].token_refreshes == [True]
+    assert path.read_bytes() == original
+
+
+def test_shared_reconnection_uses_only_selected_market_and_invalidates_both_plans(tmp_path):
+    path = write_env(tmp_path)
+    page = ({"output1": [], "output2": [{"dnca_tot_amt": "0", "tot_evlu_amt": "0"}]}, {})
+    provider, clients = provider_with(path, [page])
+    app, headers = reconnect_app(tmp_path, provider)
+    old_broker = app.broker_factory(web.Settings())
+    app.latest = object()
+    app.kr_orders.plans["domestic"] = object()
+    body = b'{"app_key":"SHARED_TEST_KEY","app_secret":"SHARED_TEST_SECRET"}'
+
+    response = app.handle("POST", "/api/accounts/domestic/reconnect", headers, body)
+    assert response.status == 200
+    (client,) = clients
+    [(balance_path, _, _, _)] = client.calls
+    assert balance_path == BALANCE_PATH
+    updated = config.read_account_credentials(path, "us")
+    assert updated.app_key == "SHARED_TEST_KEY" and updated.app_secret == "SHARED_TEST_SECRET"
+    assert config.read_account_credentials(path, "domestic") == updated
+    assert "KIS_DOMESTIC" not in path.read_text()
+    assert app.latest is None and "domestic" not in app.kr_orders.plans
+    broker = app.broker_factory(web.Settings())
+    assert broker is not old_broker and broker.creds == updated
+
+
+def test_shared_reconnection_blocks_unresolved_kr_orders_before_checking_broker(tmp_path):
+    path = write_env(tmp_path)
+    original = path.read_bytes()
+    provider, clients = provider_with(path, [])
+    app, headers = reconnect_app(tmp_path, provider)
+    account = kr_orders.account_identity(config.read_account_credentials(path, "domestic"))
+    app.kr_orders.save({"id": "unknown-fixture", "identity": account, "state": "unknown"})
+
+    response = app.handle("POST", "/api/accounts/us/reconnect", headers,
+                          b'{"app_key":"REPLACEMENT_TEST_KEY","app_secret":"REPLACEMENT_TEST_SECRET"}')
+    assert response.status == 400 and "접수 여부".encode() in response.body
+    assert not clients and path.read_bytes() == original
+
+
+def test_reconnection_does_not_overwrite_server_environment_or_concurrent_changes(tmp_path, monkeypatch):
+    path = write_env(tmp_path)
+    original = path.read_bytes()
+    provider, clients = provider_with(path, [])
+    app, headers = reconnect_app(tmp_path, provider)
+    endpoint = "/api/accounts/us"
+    body = b'{"app_key":"REPLACEMENT_TEST_KEY","app_secret":"REPLACEMENT_TEST_SECRET"}'
+    with monkeypatch.context() as override:
+        override.setenv("KIS_APP_SECRET", "SERVER_ENV_SECRET")
+        metadata = json.loads(app.handle("GET", endpoint + "/connection", headers).body)
+        assert not metadata["can_reconnect"] and metadata["reconnect_reason"]
+        assert app.handle("POST", endpoint + "/reconnect", headers, body).status == 400
+    assert not clients and path.read_bytes() == original
+
+    def edit_during_verification(kind, creds, *, fresh_token):
+        assert fresh_token
+        path.write_bytes(original + b"CONCURRENT_OPERATOR_SETTING=value\n")
+
+    monkeypatch.setattr(provider, "_verify_connection", edit_during_verification)
+    response = app.handle("POST", endpoint + "/reconnect", headers, body)
+    assert response.status == 400 and "동시에 변경".encode() in response.body
+    assert path.read_bytes() == original + b"CONCURRENT_OPERATOR_SETTING=value\n"
 
 
 # ------------------------------------------------------------------ 설정

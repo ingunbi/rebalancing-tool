@@ -53,7 +53,10 @@ def required_number(value):
 
 
 def identity(client):
-    c = client.creds
+    return account_identity(client.creds)
+
+
+def account_identity(c):
     return hashlib.sha256(f'{c.env}:{c.account_no}:{c.product_code}'.encode()).hexdigest()
 
 
@@ -319,9 +322,12 @@ class OrderService:
             (self.directory / 'deferred').glob('*.json'), key=lambda path: path.stat().st_mtime, reverse=True)]
 
     def blocked(self, client):
-        if any(job['identity'] == identity(client) and job['state'] == 'waiting' for job in self.queued()):
+        self.blocked_account(identity(client))
+
+    def blocked_account(self, account):
+        if any(job['identity'] == account and job['state'] == 'waiting' for job in self.queued()):
             raise ConfigError('자동 매수 대기 중입니다. 대기 상태를 확인하거나 취소한 뒤 새 주문안을 준비하세요.')
-        if any(r['identity']==identity(client) and r['state'] in ('submitting','unknown') for r in self.load()):
+        if any(r['identity']==account and r['state'] in ('submitting','unknown') for r in self.load()):
             raise ConfigError('접수 여부가 불확실한 주문이 있습니다. 주문 기록에서 한투 앱 확인을 마쳐야 새 주문이 가능합니다.')
 
     def compare(self, kind, snapshot, targets, mode, cash, fee, quotes, *, broker=None, buy_limit=None,

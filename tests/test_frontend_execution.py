@@ -99,7 +99,7 @@ function plan(id = 'old-plan') {
   };
 }
 
-async function app(krFixtures = null) {
+async function app(krFixtures = null, {loginEnabled = false} = {}) {
   const elements = new Map();
   const html = fs.readFileSync('src/kis_rebalancer/static/index.html', 'utf8');
   const realIds = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]));
@@ -115,7 +115,9 @@ async function app(krFixtures = null) {
     if (/\/api\/execute(?:\/|$)/.test(path) && !readOnlyFixture) throw new Error('Unexpected trading request');
     let status = 200, body;
     if (krFixtures && Object.hasOwn(krFixtures, path)) {
-      body = krFixtures[path];
+      const fixture = krFixtures[path];
+      if (typeof fixture === 'function') ({status = 200, body} = fixture(options));
+      else body = fixture;
     } else if (path === '/api/accounts/domestic') {
       body = {kind:'domestic', source:'kis', env:'demo', configured:true, account:'demo-domestic',
         totals:{total_value:'100000', holdings_value:'90000', deposit:'10000', pnl:'0', pnl_pct:'0'},
@@ -139,7 +141,8 @@ async function app(krFixtures = null) {
       body:new Element('body'),
       getElementById:id => realIds.has(id) ? element(id) : null,
       createElement:tag => new Element(tag),
-      querySelector:selector => selector.startsWith('meta') ? {content:'fake-token'} : element(selector),
+      querySelector:selector => selector === 'meta[name="login-enabled"]' ? {content:String(loginEnabled)}
+        : selector.startsWith('meta') ? {content:'fake-token'} : element(selector),
       querySelectorAll:() => [],
     },
     Node:Element, Option:class extends Element { constructor(text,value) { super('option'); this.textContent=text; this.value=value; } },
@@ -717,6 +720,58 @@ test('switching account pages preserves the US cash draft and comparison control
   assert.equal(element('editor-fields').disabled, false);
   assert.equal(element('compare-preferences').disabled, false);
   assert.ok(calls.every(call => call.method === 'GET'));
+});
+
+test('key reconnection works when the old balance lookup fails and clears submitted inputs', async () => {
+  const account = '11****44-29';
+  let attempts = 0;
+  const {subject, element, calls, location} = await app({
+    '/api/accounts/domestic/connection': {can_reconnect:false, account:null, shared_with:null},
+    '/api/accounts/irp/connection': {can_reconnect:true, account, shared_with:null},
+    '/api/accounts/irp': () => attempts < 2
+      ? {status:502, body:{error:'Old key rejected'}}
+      : {body:{kind:'irp', configured:true, read_only:true, env:'real', account, totals:{}, holdings:[]}},
+    '/api/accounts/irp/reconnect': () => ++attempts === 1
+      ? {status:400, body:{error:'New key rejected'}}
+      : {body:{account}},
+  }, {loginEnabled:true});
+  location.hash = '#irp';
+  subject.setViewFromHash();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(element('account-error').textContent, /Old key rejected/);
+  const button = element('account-reconnect-open');
+  const dialog = element('reconnect-dialog');
+  const key = element('reconnect-key');
+  const secret = element('reconnect-secret');
+  assert.equal(button.hidden, false);
+  button.events.click({currentTarget:button});
+  assert.equal(dialog.open, true);
+  assert.match(element('reconnect-account').textContent, /퇴직연금 IRP.*11\*\*\*\*44-29/);
+  key.value = 'UNSUBMITTED_FIXTURE_KEY';
+  secret.value = 'UNSUBMITTED_FIXTURE_SECRET';
+  element('reconnect-cancel').events.click();
+  assert.equal(dialog.open, false);
+  assert.deepEqual([key.value, secret.value], ['', '']);
+
+  button.events.click({currentTarget:button});
+  key.value = 'FIRST_FIXTURE_KEY';
+  secret.value = 'FIRST_FIXTURE_SECRET';
+  const submit = element('account-reconnect').events.submit;
+  await submit({preventDefault() {}});
+  assert.equal(dialog.open, true);
+  assert.match(element('reconnect-error').textContent, /New key rejected/);
+  assert.deepEqual([key.value, secret.value], ['', '']);
+
+  key.value = 'SECOND_FIXTURE_KEY';
+  secret.value = 'SECOND_FIXTURE_SECRET';
+  await submit({preventDefault() {}});
+  assert.equal(dialog.open, false);
+  assert.deepEqual([key.value, secret.value], ['', '']);
+  assert.equal(element('reconnect-notice').textContent, 'API 키를 다시 연결했습니다.');
+  assert.equal(element('account-data').hidden, false);
+  const writes = calls.filter(call => call.method === 'POST');
+  assert.deepEqual(writes.map(call => call.path), ['/api/accounts/irp/reconnect', '/api/accounts/irp/reconnect']);
+  assert.deepEqual(JSON.parse(writes[1].body), {app_key:'SECOND_FIXTURE_KEY', app_secret:'SECOND_FIXTURE_SECRET'});
 });
 
 """

@@ -39,7 +39,10 @@ class KISClient:
         self._min_interval = MIN_INTERVAL[creds.env]
         self._last_call = 0.0
         key_id = hashlib.sha256(creds.app_key.encode()).hexdigest()[:10]
-        self._token_path = (token_dir or Path.cwd()) / f".kis_token-{creds.env}-{key_id}.json"
+        pair_id = hashlib.sha256(f"{creds.app_key}\0{creds.app_secret}".encode()).hexdigest()[:24]
+        cache_dir = token_dir or Path.cwd()
+        self._legacy_token_path = cache_dir / f".kis_token-{creds.env}-{key_id}.json"
+        self._token_path = cache_dir / f".kis_token-{creds.env}-{pair_id}.json"
         self._token: str | None = None
         self._token_expires: datetime | None = None
 
@@ -47,7 +50,11 @@ class KISClient:
 
     def _load_cached_token(self) -> bool:
         try:
-            data = json.loads(self._token_path.read_text())
+            try:
+                raw = self._token_path.read_text()
+            except FileNotFoundError:
+                raw = self._legacy_token_path.read_text()
+            data = json.loads(raw)
             expires = datetime.fromisoformat(data["expires_at"])
         except (OSError, ValueError, KeyError):
             return False

@@ -5,8 +5,9 @@ from __future__ import annotations
 import os
 import re
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
+from io import StringIO
 from pathlib import Path
 
 import yaml
@@ -15,6 +16,7 @@ from dotenv import dotenv_values, load_dotenv, set_key
 from .models import Settings, Target
 
 VALID_EXCHANGES = {"NASD", "NYSE", "AMEX"}
+DOMESTIC_CREDENTIAL_FIELDS = ("KIS_DOMESTIC_APP_KEY", "KIS_DOMESTIC_APP_SECRET", "KIS_DOMESTIC_ACCOUNT")
 
 
 class ConfigError(ValueError):
@@ -87,11 +89,10 @@ def load_domestic_credentials(env_file: str | Path | None = None) -> Credentials
         value = values[name] if name in values else os.getenv(name, "")
         return str(value or "").strip()
 
-    fields = ("KIS_DOMESTIC_APP_KEY", "KIS_DOMESTIC_APP_SECRET", "KIS_DOMESTIC_ACCOUNT")
-    app_key, app_secret, account = (read(name) for name in fields)
+    app_key, app_secret, account = (read(name) for name in DOMESTIC_CREDENTIAL_FIELDS)
     if not any((app_key, app_secret, account)):
         return read_overseas_credentials(env_file)
-    missing = [name for name, value in zip(fields, (app_key, app_secret, account)) if not value]
+    missing = [name for name, value in zip(DOMESTIC_CREDENTIAL_FIELDS, (app_key, app_secret, account)) if not value]
     if missing:
         raise ConfigError(f"국내 계좌 설정에 {', '.join(missing)} 값이 없습니다. 국내 키·시크릿·계좌번호를 모두 입력해 주세요.")
     env = (read("KIS_DOMESTIC_ENV") or "mock").lower()
@@ -167,6 +168,7 @@ def linked_credentials(kind: str, app_key: str, app_secret: str, account: str) -
 
 
 GENERAL_ACCOUNT_PREFIX = {"us": "KIS", "domestic": "KIS_DOMESTIC"}
+RECONNECT_MANAGED_ENV = "이 계좌의 API 키는 서버 환경 변수에서 관리됩니다. 서버에서 키를 변경해 주세요."
 
 
 def account_connection_credentials(kind: str, app_key: str, app_secret: str, account: str,
@@ -191,20 +193,63 @@ def read_account_credentials(env_file: str | Path, kind: str) -> Credentials | N
     return load_linked_credentials(env_file, kind)
 
 
+@dataclass(frozen=True)
+class AccountConnection:
+    credentials: Credentials
+    source_kind: str
+    shared_with: str | None
+    original_env: bytes | None = field(repr=False)
+    reconnect_reason: str | None = None
+
+
+def _env_contents(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _account_key_fields(kind: str) -> tuple[str, str]:
+    if kind in GENERAL_ACCOUNT_PREFIX:
+        prefix = GENERAL_ACCOUNT_PREFIX[kind]
+        return f"{prefix}_APP_KEY", f"{prefix}_APP_SECRET"
+    app_key, app_secret, _ = linked_account_fields(kind)
+    return app_key, app_secret
+
+
+def read_account_connection(env_file: str | Path, kind: str) -> AccountConnection | None:
+    """Read the credential source without making a broker request."""
+    path = Path(env_file).resolve()
+    original = _env_contents(path)
+    try:
+        credentials = read_account_credentials(path, kind)
+    except ConfigError:
+        return None
+    if credentials is None:
+        return None
+    if _env_contents(path) != original:
+        raise ConfigError("계좌 설정 파일이 동시에 변경됐습니다. 다시 시도해 주세요.")
+
+    values = dotenv_values(stream=StringIO((original or b"").decode("utf-8")), interpolate=False)
+    shared = not any(str(values.get(name, os.getenv(name, "")) or "").strip()
+                     for name in DOMESTIC_CREDENTIAL_FIELDS)
+    source_kind = "us" if kind == "domestic" and shared else kind
+    shared_with = None
+    if shared and kind in GENERAL_ACCOUNT_PREFIX:
+        shared_with = "domestic" if kind == "us" else "us"
+    managed = any(name in os.environ and (source_kind == "us" or name not in values)
+                  for name in _account_key_fields(source_kind))
+    return AccountConnection(credentials, source_kind, shared_with, original,
+                             RECONNECT_MANAGED_ENV if managed else None)
+
+
 def save_linked_credentials(env_file: str | Path, kind: str, credentials: Credentials) -> None:
     save_account_credentials(env_file, kind, credentials)
 
 
 def save_account_credentials(env_file: str | Path, kind: str, credentials: Credentials) -> None:
     path = Path(env_file).resolve()
-
-    def read() -> bytes | None:
-        try:
-            return path.read_bytes()
-        except FileNotFoundError:
-            return None
-
-    original = read()
+    original = _env_contents(path)
     try:
         existing = read_account_credentials(path, kind)
     except ConfigError:
@@ -218,6 +263,21 @@ def save_account_credentials(env_file: str | Path, kind: str, credentials: Crede
         values = (*values, credentials.env)
     else:
         fields = linked_account_fields(kind)
+    _write_account_env(path, original, kind, credentials, fields, values)
+
+
+def save_reconnected_credentials(env_file: str | Path, connection: AccountConnection,
+                                 app_key: str, app_secret: str) -> None:
+    if connection.reconnect_reason:
+        raise ConfigError(connection.reconnect_reason)
+    path = Path(env_file).resolve()
+    credentials = replace(connection.credentials, app_key=app_key, app_secret=app_secret)
+    _write_account_env(path, connection.original_env, connection.source_kind, credentials,
+                       _account_key_fields(connection.source_kind), (app_key, app_secret))
+
+
+def _write_account_env(path: Path, original: bytes | None, kind: str, credentials: Credentials,
+                       fields: tuple[str, ...], values: tuple[str, ...]) -> None:
     temp = None
     try:
         with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".kis-env-", delete=False) as stream:
@@ -230,7 +290,7 @@ def save_account_credentials(env_file: str | Path, kind: str, credentials: Crede
         os.chmod(temp, 0o600)
         with temp.open("rb") as stream:
             os.fsync(stream.fileno())
-        if read() != original:
+        if _env_contents(path) != original:
             raise ConfigError("계좌 설정 파일이 동시에 변경됐습니다. 다시 제출해 주세요.")
         os.replace(temp, path)
     finally:

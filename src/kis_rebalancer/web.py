@@ -502,6 +502,18 @@ class WebApp:
     def _route(self, method: str, path: str, data: dict) -> dict:
         parts = path.strip("/").split("/")[1:]  # "api" 다음부터
         match method, parts:
+            case "GET", ["accounts", kind, "connection"] if kind in AccountProvider.connection_kinds:
+                connection = self.account_provider.account_connection(kind) if self._account_connect_enabled() else None
+                if connection is None:
+                    return {"can_reconnect": False, "account": None, "shared_with": None}
+                return {
+                    "can_reconnect": connection.reconnect_reason is None,
+                    "account": connection.credentials.masked_account,
+                    "shared_with": connection.shared_with,
+                    **({"reconnect_reason": connection.reconnect_reason} if connection.reconnect_reason else {}),
+                }
+            case "POST", ["accounts", kind, "reconnect"] if kind in AccountProvider.connection_kinds:
+                return self._reconnect_account(kind, data)
             case "POST", ["accounts", kind, "connect"] if kind in AccountProvider.connection_kinds:
                 if not self._account_connect_enabled():
                     raise HttpError(403, "로그인 보호가 적용된 계좌 화면에서 연결할 수 있습니다.", "connection_disabled")
@@ -659,6 +671,33 @@ class WebApp:
 
     def _account_connect_enabled(self) -> bool:
         return self.auth is not None and isinstance(self.account_provider, AccountProvider) and not self.account_provider.demo
+
+    def _reconnect_account(self, kind: str, data: dict) -> dict:
+        if not self._account_connect_enabled():
+            raise HttpError(403, "로그인 보호가 적용된 계좌 화면에서 다시 연결할 수 있습니다.", "connection_disabled")
+        connection = self.account_provider.account_connection(kind)
+        if connection is None:
+            raise ConfigError("아직 연결된 계좌가 없습니다. 계좌를 먼저 연결해 주세요.")
+        if connection.reconnect_reason:
+            raise ConfigError(connection.reconnect_reason)
+
+        affected = {kind, connection.shared_with} if connection.shared_with else {kind}
+        if "us" in affected:
+            self._require_editable()
+        if affected.intersection(kr_orders.KINDS):
+            self.kr_orders.blocked_account(kr_orders.account_identity(connection.credentials))
+
+        result = self.account_provider.reconnect_account(kind, connection, data)
+        if "us" in affected:
+            self.latest = None
+        for account_kind in affected:
+            self.kr_orders.plans.pop(account_kind, None)
+            self._fill_cache.pop(account_kind, None)
+        self.order_changes.tickets = {
+            token: ticket for token, ticket in self.order_changes.tickets.items() if ticket.kind not in affected
+        }
+        self._latest_overview = None
+        return result
 
     def account_snapshot(self, kind: str) -> dict:
         if kind not in ACCOUNT_TITLES:
@@ -1588,10 +1627,10 @@ def kis_factory(env_file: str | Path) -> BrokerFactory:
 
     def factory(settings: Settings) -> Broker:
         broker = cache.get("kis")
-        if broker is None:
+        credentials = load_credentials(env_file)
+        if broker is None or broker.creds != credentials:
             from .kis import KISOverseasBroker
 
-            credentials = load_credentials(env_file)
             broker = KISOverseasBroker(credentials, cash_source=settings.cash_source)
             if not credentials.is_real and (sell_tr_id := read_mock_sell_tr_id(env_file)):
                 broker.tr["sell"] = sell_tr_id

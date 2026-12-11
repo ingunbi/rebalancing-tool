@@ -2,6 +2,7 @@
 
 import json
 import stat
+from dataclasses import replace
 from decimal import Decimal as D
 
 import pytest
@@ -91,6 +92,27 @@ def test_token_cached_to_file(tmp_path):
     b2, s2 = make_broker(lambda *a: Resp({**OK, "output": {"last": "1.00"}}), tmp_path=tmp_path)
     b2.quote("AAA", "NASD")
     assert not [c for c in s2.calls if c["path"] == "/oauth2/tokenP"]  # 캐시 재사용
+
+
+def test_legacy_token_remains_available_but_cannot_verify_a_rotated_secret(tmp_path):
+    old = KISClient(creds(), token_dir=tmp_path, session=FakeSession(lambda *args: None))
+    old._legacy_token_path.write_text(json.dumps({"access_token": "OLD_TOKEN", "expires_at": "2099-01-01T00:00:00"}))
+    assert old.token() == "OLD_TOKEN" and not old.session.calls
+
+    candidate = replace(creds(), app_secret="REPLACEMENT_SECRET")
+    session = FakeSession(lambda *args: None)
+    new = KISClient(candidate, token_dir=tmp_path, session=session)
+    session.post = lambda *args, **kwargs: Resp({"error_code": "DENIED"}, status=403)
+    with pytest.raises(KISError, match="DENIED"):
+        new.token(force=True)
+    assert not new._token_path.exists()
+    assert old.token() == "OLD_TOKEN"
+
+    session.post = lambda *args, **kwargs: Resp({"access_token": "FRESH_TOKEN",
+                                                "access_token_token_expired": "2099-01-01 00:00:00"})
+    assert new.token(force=True) == "FRESH_TOKEN"
+    assert KISClient(candidate, token_dir=tmp_path, session=session).token() == "FRESH_TOKEN"
+    assert KISClient(creds(), token_dir=tmp_path).token() == "OLD_TOKEN"
 
 
 def test_token_reissued_when_expired(tmp_path):
