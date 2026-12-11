@@ -592,6 +592,119 @@ test('first-connection demo lists accounts of the same type together with separa
   expect(unexpectedRequests).toEqual([]);
 });
 
+test('first-connection demo unlinks only the selected connected account', async ({ page, baseURL }) => {
+  const unexpectedRequests = await openDemo(page, baseURL, 'us');
+  const unlinkButton = page.getByRole('button', { name: '계좌 연결 해제', exact: true });
+  const unlinkDialog = page.getByRole('dialog', { name: '계좌 연결 해제', exact: true });
+  const confirmUnlink = unlinkDialog.getByRole('button', { name: '연결 해제', exact: true });
+  const nav = page.getByRole('navigation', { name: '계좌 화면', exact: true });
+  const navHome = nav.locator('a[data-view="home"]');
+  const navBase = nav.locator('a[data-view="us"]');
+  const namedLink = name => nav.getByRole('link', { name: new RegExp(name) });
+  const card = name => page.locator('#home-accounts .home-account-card').filter({
+    has: page.getByRole('heading', { name, exact: true }),
+  });
+  const home = page.locator('#home-view');
+  const add = home.getByRole('button', { name: /계좌 추가$/ });
+  const addDialog = page.getByRole('dialog', { name: '계좌 추가', exact: true });
+  const form = page.locator('#us-connect');
+  const editor = page.locator('#preferences-form');
+  const weight = editor.getByLabel('SPYM 목표 비중 (%)', { exact: true });
+  const baseName = '장기 운용';
+  const secondName = '단기 운용';
+  const replacementName = '신규 운용';
+
+  const addUsAccount = async name => {
+    await add.click();
+    await addDialog.getByRole('combobox', { name: '계좌 유형', exact: true }).selectOption('us');
+    await addDialog.getByRole('textbox', { name: '계좌 이름', exact: true }).fill(name);
+    await addDialog.getByRole('button', { name: '계좌 추가', exact: true }).click();
+    await expect(form).toBeVisible();
+    await expect(unlinkButton).toBeHidden();
+    await form.locator('button[type="submit"]').click();
+    await expect(page.locator('#portfolio-name')).toContainText(name);
+    await expect(page.locator('#plan-view')).toBeVisible();
+    await expect(unlinkButton).toBeVisible();
+  };
+  const saveWeight = async value => {
+    await weight.fill(value);
+    await editor.getByRole('button', { name: '저장하고 다시 비교', exact: true }).click();
+    await expect(editor.locator('#editor-message')).toHaveText('설정을 저장하고 다시 비교했습니다.');
+  };
+
+  await expect(unlinkButton).toBeHidden();
+  await page.goto('/demo.html?setup=1#home');
+  await addUsAccount(baseName);
+  await saveWeight('44');
+  await navHome.click();
+  await addUsAccount(secondName);
+  const secondUrl = page.url();
+  const secondAccountId = new URL(secondUrl).searchParams.get('account');
+  expect(secondAccountId).toBeTruthy();
+  await saveWeight('36');
+
+  await test.step('cancel leaves the selected account and its settings intact', async () => {
+    await unlinkButton.click();
+    await expect(unlinkDialog).toContainText(secondName);
+    await unlinkDialog.getByRole('button', { name: '취소', exact: true }).click();
+    await expect(unlinkDialog).toBeHidden();
+    await expect(weight).toHaveValue('36');
+    await navHome.click();
+    await expect(card(baseName)).toBeVisible();
+    await expect(card(secondName)).toBeVisible();
+    await namedLink(secondName).click();
+    await expect(weight).toHaveValue('36');
+  });
+
+  await test.step('confirmation removes only the selected extra account', async () => {
+    await unlinkButton.click();
+    await confirmUnlink.click();
+    await expect(page).toHaveURL(/[?]setup=1#home$/);
+    await expect(card(baseName)).toBeVisible();
+    await expect(card(secondName)).toHaveCount(0);
+    await expect(namedLink(secondName)).toHaveCount(0);
+    await page.reload();
+    await expect(card(baseName)).toBeVisible();
+    await expect(card(secondName)).toHaveCount(0);
+    await expect(namedLink(secondName)).toHaveCount(0);
+
+    await page.goto(secondUrl);
+    await expect(page).toHaveURL(/[?]setup=1#home$/);
+    await expect(card(baseName)).toBeVisible();
+    await expect(card(secondName)).toHaveCount(0);
+    await namedLink(baseName).click();
+    await expect(weight).toHaveValue('44');
+  });
+
+  await test.step('a replacement keeps its own identity when the base account is unlinked', async () => {
+    await navHome.click();
+    await addUsAccount(replacementName);
+    const replacementId = new URL(page.url()).searchParams.get('account');
+    expect(replacementId).toBeTruthy();
+    expect(replacementId).not.toBe(secondAccountId);
+    await expect(weight).toHaveValue(/^50(?:\.0+)?$/);
+    await saveWeight('39');
+
+    await navBase.click();
+    await expect(weight).toHaveValue('44');
+    await unlinkButton.click();
+    await expect(unlinkDialog).toContainText(baseName);
+    await confirmUnlink.click();
+    await expect(page).toHaveURL(/[?]setup=1#home$/);
+    await expect(add).toBeVisible();
+    await expect(navBase).toBeHidden();
+    await expect(card(baseName)).toHaveCount(0);
+    await expect(card(replacementName)).toBeVisible();
+
+    await page.goto('/demo.html?setup=1#us');
+    await expect(page).toHaveURL(/[?]setup=1#home$/);
+    await expect(navBase).toBeHidden();
+    await namedLink(replacementName).click();
+    await expect(weight).toHaveValue('39');
+  });
+  expect(unexpectedRequests).toEqual([]);
+});
+
 test('demo saves editable display names for all five accounts without changing the accounts or targets', async ({ page, baseURL }) => {
   const unexpectedRequests = await openDemo(page, baseURL, 'us');
   const accounts = [

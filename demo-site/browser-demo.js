@@ -19,7 +19,7 @@
   const nameKey = kind => `balance.account-name.v1.${kind}`;
   const newScope = () => ({ linked: [], settings: {}, preferences: null });
   const setupState = setupPreview ? readSetupState() : null;
-  const activeAccount = setupState?.accounts.find(account => account.id === params.get("account"));
+  const activeAccount = setupState?.accounts.find(account => !account.removed && account.id === params.get("account"));
   const activeScope = activeAccount?.scope ?? setupState?.base;
   const linkedInPreview = new Set(activeScope?.linked);
   const resetKey = "balance.public-demo.reset";
@@ -57,9 +57,9 @@
     return { base: newScope(), accounts: [] };
   }
 
-  function storeSetupState() {
+  function storeSetupState(state = setupState) {
     try {
-      sessionStorage.setItem(setupStateKey, JSON.stringify(setupState));
+      sessionStorage.setItem(setupStateKey, JSON.stringify(state));
       return true;
     } catch {
       return false;
@@ -78,7 +78,7 @@
   }
 
   if (setupPreview && params.has("account") && !activeAccount) {
-    history.replaceState(history.state, "", setupUrl(location.hash));
+    history.replaceState(history.state, "", setupUrl("home"));
   }
 
   function addAdditionalAccount(kind, name) {
@@ -103,12 +103,42 @@
   }
 
   function listAdditionalAccounts() {
-    return setupState.accounts.map(({ id, defaultName, kind, scope }) => ({
+    return setupState.accounts.filter(account => !account.removed).map(({ id, defaultName, kind, scope }) => ({
       id, defaultName, kind,
       name: scope.settings[nameKey(kind)] || defaultName,
       configured: scope.linked.includes(kind),
       href: setupUrl(kind, id),
     }));
+  }
+
+  function isBaseAccountRemoved(kind) {
+    return setupState?.removedBaseKinds?.includes(kind) ?? false;
+  }
+
+  function isLinkedAccount(kind) {
+    const available = activeAccount
+      ? activeAccount.kind === kind && !activeAccount.removed
+      : !isBaseAccountRemoved(kind);
+    return available && linkedInPreview.has(kind);
+  }
+
+  function removeLinkedAccount(kind) {
+    if (!isLinkedAccount(kind)) throw new Error("연결된 가상 계좌를 확인해 주세요.");
+
+    const linked = activeScope.linked.filter(item => item !== kind);
+    const scope = { ...activeScope, linked };
+    const changes = activeAccount
+      ? { accounts: setupState.accounts.map(account => account === activeAccount ? { ...account, removed: true, scope } : account) }
+      : { base: scope, removedBaseKinds: [...(setupState.removedBaseKinds || []), kind] };
+    if (!storeSetupState({ ...setupState, ...changes })) {
+      throw new Error("이 탭에 연결 해제를 저장하지 못했습니다. 브라우저 저장 설정을 확인해 주세요.");
+    }
+
+    activeScope.linked = linked;
+    linkedInPreview.delete(kind);
+    if (activeAccount) activeAccount.removed = true;
+    else setupState.removedBaseKinds = changes.removedBaseKinds;
+    return setupUrl("home");
   }
 
   function statusMessage(message, resetEnabled) {
@@ -190,6 +220,9 @@
     if (setupPreview) Object.assign(window.browserDemoSetup, {
       addAdditionalAccount,
       listAdditionalAccounts,
+      isBaseAccountRemoved,
+      isLinkedAccount,
+      removeLinkedAccount,
       activeAccountId: activeAccount?.id ?? null,
       baseAccountName: kind => setupState.base.settings[nameKey(kind)],
       accountDefaultName: kind => activeAccount?.kind === kind ? activeAccount.defaultName : undefined,
@@ -213,8 +246,8 @@
   }
 
   function previewOverview(overview) {
-    const accounts = overview.accounts.map(account => linkedInPreview.has(account.kind)
-      ? account : { ...account, ...unlinkedPreview(account.kind) });
+    const accounts = overview.accounts.filter(account => !isBaseAccountRemoved(account.kind))
+      .map(account => linkedInPreview.has(account.kind) ? account : { ...account, ...unlinkedPreview(account.kind) });
     const currencyTotals = overview.currency_totals.map(({ currency }) => {
       const group = accounts.filter(account => account.currency === currency);
       const linked = group.filter(account => account.configured);
@@ -262,6 +295,7 @@
 
   async function previewRequest(path, options) {
     const method = options.method || "GET";
+    if (activeAccount?.removed) return jsonResponse({ error: "가상 계좌의 연결을 해제했습니다. 홈에서 계좌를 선택해 주세요." }, 410);
     if (method === "POST") {
       const balanceKind = path === "/api/plan" ? "us" : /^\/api\/([a-z]+)\/compare$/.exec(path)?.[1];
       if (invalidKeys.has(balanceKind)) return invalidKeyResponse();
@@ -272,6 +306,9 @@
       const linked = reconnectPreview || linkedInPreview.has(kind);
       // Never forward credential payloads from either preview to the worker.
       if (method === "POST" && action === "connect") {
+        if (setupPreview && !activeAccount && isBaseAccountRemoved(kind)) {
+          return jsonResponse({ error: "가상 계좌의 연결을 해제했습니다. 홈에서 계좌를 추가해 주세요." }, 410);
+        }
         if (linked) return jsonResponse({ error: "이미 연결된 가상 계좌입니다." }, 409);
         linkedInPreview.add(kind);
         if (activeScope) {
@@ -305,7 +342,7 @@
       return response.ok ? jsonResponse(previewOverview(await response.json())) : response;
     }
     const response = await demoRequest(path, options);
-    if (activeScope && method === "POST" && response.ok) {
+    if (activeScope && !activeAccount?.removed && method === "POST" && response.ok) {
       if (path === "/api/settings") {
         const { key } = JSON.parse(options.body);
         const { entry } = await response.clone().json();
