@@ -115,7 +115,7 @@ def build_runtime(output: Path) -> None:
     )
 
 
-def build(output: Path) -> None:
+def build(output: Path, *, site: bool = False) -> None:
     output.mkdir(parents=True, exist_ok=True)
     static = PACKAGE / "static"
     html = (static / "index.html").read_text(encoding="utf-8")
@@ -129,9 +129,17 @@ def build(output: Path) -> None:
                                   '  <script src="./browser-demo.js"></script>\n</head>')
     html = html.replace("__TOKEN__", "browser-demo").replace("__AUTH_ENABLED__", "false")
     html = html.replace('      <button id="logout"', RESET_BUTTON + '\n      <button id="logout"')
-    html = html.replace('<main id="main-content" class="page">', '<main id="main-content" class="page">\n' + DEMO_BANNER)
+    main = re.search(r'<main\s+id="main-content"[^>]*>', html)
+    if not main:
+        raise ValueError("Dashboard main element missing")
+    html = html[:main.end()] + "\n" + DEMO_BANNER + html[main.end():]
     html = html.replace("</body>", RESET_DIALOG + "</body>")
-    (output / "index.html").write_text(html, encoding="utf-8")
+    demo_file = "demo.html" if site else "index.html"
+    (output / demo_file).write_text(html, encoding="utf-8")
+    if site:
+        for asset in ("index.html", "landing.css", "landing.js"):
+            shutil.copyfile(DEMO / "site" / asset, output / asset)
+        shutil.copyfile(ROOT / "docs" / "screenshots" / "dashboard.png", output / "dashboard.png")
     (output / ".nojekyll").touch()
     for name in ("browser-demo.js", "demo-worker.js"):
         shutil.copyfile(DEMO / name, output / name)
@@ -147,4 +155,6 @@ def build(output: Path) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
-    build(parser.parse_args().output)
+    parser.add_argument("--site", action="store_true", help="Include the project homepage")
+    args = parser.parse_args()
+    build(args.output, site=args.site)

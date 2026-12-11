@@ -92,7 +92,6 @@
     const key = `balance.${data.kind}.draft.v1.${data.env}.${data.account}`;
     account = data;
     root.setAttribute('aria-label', `${names[data.kind]} 리밸런싱 비교`);
-    el('irp-kind-label').textContent = `YOUR PLAN · ${names[data.kind]}`;
     el('irp-defaults').hidden = false;
 
     if (draftKey !== key) { draftKey = key; el('irp-advanced').open=false; restore(); }

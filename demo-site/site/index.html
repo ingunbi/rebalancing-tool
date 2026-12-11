@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="한국투자증권 계좌의 자산을 살펴보고 목표 비중에 맞는 주문 수량을 비교하는 오픈소스 리밸런싱 도구입니다.">
+  <meta name="color-scheme" content="light">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./landing.css">
+  <script src="./landing.js" defer></script>
+  <title>Balance · 오픈소스 리밸런싱</title>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="./" aria-label="Balance 홈">
+        <span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span>Balance</span>
+      </a>
+      <nav aria-label="프로젝트 링크">
+        <a href="https://github.com/ingunbi/rebalancing-tool/blob/main/docs/USER_GUIDE.md">매뉴얼</a>
+        <a href="https://github.com/ingunbi/rebalancing-tool">GitHub</a>
+      </nav>
+    </div>
+  </header>
+  <main class="wrap">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <h1 id="hero-title">내 자산을 한눈에,<br>리밸런싱은 계획부터</h1>
+        <p>한국투자증권 계좌의 자산을 한곳에서 확인하고, 목표 비중에 맞추려면 종목별로 몇 주를 사고팔아야 하는지 비교하세요.</p>
+        <div class="actions">
+          <a class="button primary" href="./demo.html">브라우저 데모 열기 <span aria-hidden="true">↗</span></a>
+          <a class="button" href="https://github.com/ingunbi/rebalancing-tool/blob/main/docs/USER_GUIDE.md#내-컴퓨터에-설치">설치 및 API 연결</a>
+        </div>
+        <p class="note">데모는 API 키 없이 가상 계좌로 실행됩니다.</p>
+      </div>
+      <figure class="preview">
+        <img src="./dashboard.png" width="1440" height="960" alt="데모 홈 화면의 총자산, 통화별 자산과 자산 추이">
+      </figure>
+    </section>
+    <section class="features" aria-label="주요 기능">
+      <article>
+        <h2>자산 현황</h2>
+        <p>미국·국내주식, 연금저축, ISA, IRP의 평가액과 일별 자산 추이를 확인합니다.</p>
+      </article>
+      <article>
+        <h2>주문 수량 비교</h2>
+        <p>목표 비중과 사용할 현금을 정하고 현재 비중, 거래 후 예상 비중, 주문 수량을 비교합니다.</p>
+      </article>
+      <article>
+        <h2>내 컴퓨터에서 운영</h2>
+        <p>자신의 한국투자증권 Open API 키를 발급받고 로컬 앱에 연결합니다.</p>
+      </article>
+    </section>
+    <section class="develop">
+      <div>
+        <h2>직접 확장하기</h2>
+        <p>설치, 테스트, 브로커 연동 구조와 에이전트용 시작 절차를 확인하세요.</p>
+      </div>
+      <a class="button" href="https://github.com/ingunbi/rebalancing-tool/blob/main/docs/DEVELOPMENT.md">개발자 가이드 <span aria-hidden="true">↗</span></a>
+    </section>
+  </main>
+  <footer class="wrap site-footer">
+    <span>Rebalancing Tool</span>
+    <a href="https://github.com/ingunbi/rebalancing-tool/blob/main/LICENSE">MIT 라이선스</a>
+  </footer>
+</body>
+</html>

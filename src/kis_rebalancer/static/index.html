@@ -8,6 +8,7 @@
   <meta name="color-scheme" content="light">
   <title>Balance · 자산 관리</title>
   <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/base.css">
   <link rel="stylesheet" href="/app.css">
   <script src="/isa-targets.js" defer></script>
   <script src="/shared-settings.js" defer></script>
@@ -22,7 +23,7 @@
   <aside class="sidebar" aria-label="주 메뉴">
     <a class="brand" href="#home" aria-label="Balance 자산 관리 홈">
       <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
-      <span class="brand-wordmark">Balance<span>내 계좌 한눈에</span></span>
+      <span class="brand-wordmark">Balance</span>
     </a>
     <div class="nav-caption">한국투자증권</div>
     <nav class="side-nav" aria-label="계좌 화면">
@@ -34,8 +35,6 @@
       <a class="nav-link" data-view="isa" href="#isa"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="13" rx="2"/><path d="M6 4V2m8 2V2M3 8h14m-10 4h6"/></svg><span>ISA<small>조회 · 주문</small></span></a>
     </nav>
     <div class="sidebar-note">
-      <span class="local-label"><span class="local-dot"></span>이 Mac에서 사용 중</span>
-      <p>계좌별로 살펴보고<br>필요한 작업만 간단하게</p>
       <span class="sidebar-currency">현재 화면 통화 <b id="view-currency">USD · KRW</b></span>
     </div>
   </aside>
@@ -46,24 +45,22 @@
       <span class="spacer"></span>
       <span id="env-badge" class="badge" hidden></span>
       <span id="account" class="account"></span>
-      <span class="topbar-divider" aria-hidden="true"></span>
       <span id="market" class="market" hidden><span class="dot"></span><span id="market-text"></span></span>
       <button id="logout" class="btn logout" type="button" hidden>로그아웃</button>
     </div>
   </header>
 
-  <main id="main-content" class="page">
+  <main id="main-content" class="page" tabindex="-1">
     <div id="auth-expired" class="callout warn" role="alert" hidden>로그인 시간이 만료되었습니다. <a href="/login">다시 로그인</a>해 주세요. 주문은 자동으로 다시 보내지 않습니다.</div>
     <section id="home-view" class="workspace-view" aria-labelledby="home-title">
-      <div class="toolbar home-toolbar">
+      <header class="toolbar">
         <div class="toolbar-title">
-          <div class="eyebrow">PORTFOLIO OVERVIEW</div>
           <h1 id="home-title">내 자산 한눈에</h1>
           <p class="page-description">최신 계좌 현황을 확인하세요. 홈을 보는 동안 1분마다 자동으로 조회합니다.</p>
+          <span id="home-meta" class="page-meta" role="status" aria-live="polite">연결된 계좌를 조회합니다.</span>
         </div>
-        <div class="toolbar-actions"><button id="home-refresh" class="btn" type="button"><span aria-hidden="true">↻</span> 전체 새로고침</button></div>
-      </div>
-      <div class="home-status-line"><span class="local-label"><span class="local-dot"></span>한국투자증권</span><span id="home-meta" role="status" aria-live="polite">연결된 계좌를 조회합니다.</span></div>
+        <div class="toolbar-actions"><button id="home-refresh" class="btn" type="button">전체 새로고침</button></div>
+      </header>
       <div id="home-error" class="callout danger" role="alert" hidden></div>
       <div id="home-loading" class="loading" hidden><span class="spinner"></span><span>전체 계좌를 불러오는 중…</span></div>
       <div id="home-data" class="workspace-view" hidden>
@@ -83,16 +80,16 @@
         </section>
         <div class="home-summary">
           <div id="home-totals" class="home-totals" aria-label="통화별 조회 자산"></div>
-          <aside class="home-coverage-card" aria-labelledby="home-coverage-title">
-            <span class="section-eyebrow">CONNECTIONS</span><h2 id="home-coverage-title">조회 현황</h2>
+          <aside class="card home-coverage-card" aria-labelledby="home-coverage-title">
+            <h2 id="home-coverage-title">조회 현황</h2>
             <div id="home-coverage"></div>
             <div id="home-connections" class="home-connections" aria-label="계좌별 조회 상태"></div>
           </aside>
         </div>
         <p class="home-basis">총자산에는 조회된 주식 평가액과 현금이 포함됩니다. 달러 현금의 조회 기준은 금액 옆에 표시합니다.</p>
         <section id="home-history" class="card home-history" aria-labelledby="home-history-title">
-          <div class="home-history-head">
-            <div><div class="section-eyebrow">PERFORMANCE</div><h2 id="home-history-title">자산 추이</h2></div>
+          <div class="card-head">
+            <div><h2 id="home-history-title">자산 추이</h2></div>
             <div id="history-tabs" class="history-tabs" role="group" aria-label="자산 추이 보기"></div>
           </div>
           <p id="history-meta" class="history-meta" role="status" aria-live="polite">자산 기록을 불러오는 중…</p>
@@ -101,13 +98,28 @@
           <p id="history-fx-note" class="history-note" hidden></p>
           <p class="history-note">평가액 변화에는 입금·출금이 함께 반영됩니다. 평가손익 변화에는 매도로 확정된 손익이 빠집니다. 기간 비교는 시작일과 마지막 날에 모두 기록된 계좌를 기준으로 합니다.</p>
         </section>
-        <div class="home-accounts-head"><div><div class="section-eyebrow">MY ACCOUNTS</div><h2>계좌별 자산</h2></div><span class="muted small">미국·국내는 일반계좌를 시장별로 표시합니다.</span></div>
-        <div id="home-accounts" class="home-accounts"></div>
+        <section class="workspace-view" aria-labelledby="home-accounts-title">
+          <div>
+            <h2 id="home-accounts-title">계좌별 자산</h2>
+            <p class="section-description">미국·국내는 일반계좌를 시장별로 표시합니다.</p>
+          </div>
+          <div id="home-accounts" class="home-accounts"></div>
+        </section>
         <div id="home-notice" class="home-notice" role="status" hidden></div>
         <footer class="home-footnote">연결 전인 계좌와 조회하지 못한 자산은 합계에서 제외됩니다. 각 계좌의 상세 화면에서 조회 기준과 보유 종목을 확인할 수 있습니다.</footer>
       </div>
     </section>
-    <div id="us-view" class="workspace-view" hidden>
+    <section id="us-view" class="workspace-view" aria-labelledby="portfolio-name" hidden>
+      <header class="toolbar">
+        <div class="toolbar-title">
+          <h1 id="portfolio-name">미국주식 리밸런싱</h1>
+          <p class="page-description">현재 비중을 살펴보고, 목표에 맞게 조정하세요.</p>
+          <span id="plan-meta" class="page-meta"></span>
+        </div>
+        <div class="toolbar-actions">
+          <button id="refresh" class="btn" type="button">다시 계산</button>
+        </div>
+      </header>
     <div id="alert" class="callout danger" role="alert" hidden></div>
 
     <section id="loading" class="loading">
@@ -127,19 +139,7 @@
       <button id="setup-retry" class="btn">다시 확인</button>
     </section>
 
-    <section id="plan-view" hidden>
-      <div class="toolbar">
-        <div class="toolbar-title">
-          <div class="eyebrow">미국주식 · 조회 및 리밸런싱</div>
-          <h1 id="portfolio-name">미국 성장형</h1>
-          <p class="page-description">현재 비중을 살펴보고, 목표에 맞게 조정하세요.</p>
-          <span id="plan-meta" class="muted small"></span>
-        </div>
-        <div class="toolbar-actions">
-          <button id="refresh" class="btn">다시 계산</button>
-        </div>
-      </div>
-
+    <section id="plan-view" class="workspace-view" aria-label="미국주식 리밸런싱 계획" hidden>
       <nav class="section-nav" aria-label="미국주식 화면 바로가기">
         <a href="#plan-editor">비중·현금 설정</a><a href="#comparison">비중 비교</a><a href="#order-plan">주문 계획</a><a href="#open-orders">미체결 주문</a><button type="button" class="section-link" data-open-account-performance>수익률</button><button type="button" class="section-link" data-open-trade-history>거래 이력</button>
       </nav>
@@ -170,7 +170,7 @@
       <section id="plan-editor" class="card editor-card" aria-labelledby="editor-title">
         <div class="card-head">
           <div>
-            <div class="section-eyebrow">YOUR PLAN</div>
+
             <h2 id="editor-title">목표 비중과 사용할 현금</h2>
             <p class="section-description">설정을 바꿔 비교해 보세요. 비교만으로는 주문되지 않습니다.</p>
           </div>
@@ -215,7 +215,7 @@
       <section id="comparison" class="card comparison-card" aria-labelledby="comparison-title">
         <div class="card-head comparison-head">
           <div>
-            <div class="section-eyebrow">ALLOCATION</div>
+
             <h2 id="comparison-title">목표에 얼마나 가까워질까요?</h2>
             <p class="section-description">현재, 목표, 거래 후 예상 비중을 나란히 비교합니다.</p>
           </div>
@@ -249,7 +249,7 @@
       <section id="order-plan" class="card order-card" aria-labelledby="order-plan-title">
         <div class="card-head">
           <div>
-            <div class="section-eyebrow">ORDER PLAN</div>
+
             <h2 id="order-plan-title">종목별 주문 계획</h2>
           </div>
           <span class="legend">
@@ -287,7 +287,7 @@
 
       <section id="exec" class="card exec" hidden>
         <div class="card-head">
-          <div><div class="section-eyebrow">EXECUTION</div><h2>주문 진행 및 결과</h2></div>
+          <div><h2>주문 진행 및 결과</h2></div>
           <span id="exec-env" class="muted small"></span>
         </div>
         <div id="exec-summary" class="execution-summary" role="status" hidden></div>
@@ -323,7 +323,7 @@
 
       <section id="open-orders" class="card" aria-labelledby="open-orders-title">
         <div class="card-head">
-          <div><div class="section-eyebrow">OPEN ORDERS</div><h2 id="open-orders-title">미체결 주문</h2></div>
+          <div><h2 id="open-orders-title">미체결 주문</h2></div>
           <button id="orders-refresh" class="btn small">새로고침</button>
         </div>
         <div id="orders"></div>
@@ -331,12 +331,19 @@
 
       <footer id="settings-note" class="footnote"></footer>
     </section>
-    </div>
+    </section>
     <section id="account-view" class="workspace-view" hidden aria-labelledby="account-title">
-      <div class="toolbar">
-        <div class="toolbar-title"><div id="account-eyebrow" class="eyebrow">한국투자증권</div><h1 id="account-title">국내주식 조회</h1><p id="account-description" class="page-description"></p><span id="account-meta" class="muted small"></span></div>
-        <div class="toolbar-actions"><span id="account-capability" class="view-only-badge"></span><button id="account-refresh" class="btn">다시 계산</button></div>
-      </div>
+      <header class="toolbar">
+        <div class="toolbar-title">
+          <h1 id="account-title">국내주식 리밸런싱</h1>
+          <p id="account-description" class="page-description"></p>
+          <span id="account-meta" class="page-meta"></span>
+        </div>
+        <div class="toolbar-actions">
+          <span id="account-capability" class="view-only-badge"></span>
+          <button id="account-refresh" class="btn" type="button">다시 계산</button>
+        </div>
+      </header>
       <div id="account-error" class="callout danger" role="alert" hidden></div>
       <div id="account-loading" class="loading" hidden><span class="spinner"></span><span>잔고를 불러오는 중…</span></div>
       <div id="account-empty" class="card account-empty" hidden>
@@ -394,7 +401,7 @@
         <section id="irp-planner" class="workspace-view" hidden aria-label="IRP 리밸런싱 비교">
 
           <section id="irp-editor" class="card editor-card">
-            <div class="card-head"><div><div class="section-eyebrow"><span id="irp-kind-label">YOUR PLAN · IRP</span></div><h2>목표 비중과 사용할 현금</h2><p class="section-description">설정을 바꿔 비교해 보세요. 비교만으로는 주문되지 않습니다.</p></div></div>
+            <div class="card-head"><div><h2>목표 비중과 사용할 현금</h2><p class="section-description">설정을 바꿔 비교해 보세요. 비교만으로는 주문되지 않습니다.</p></div></div>
             <form id="irp-form"><fieldset id="irp-fields"><legend class="visually-hidden">계좌 리밸런싱 설정</legend>
               <div id="irp-targets" class="weight-inputs"></div>
               <div class="weights-total"><span>종목 비중 합계 <strong id="irp-weight-total">0%</strong></span><span>남는 비중은 현금 목표 <strong id="irp-cash-weight">100%</strong></span></div>
@@ -423,7 +430,7 @@
       <section id="irp-comparison" class="card comparison-card" aria-labelledby="kr-comparison-title">
         <div class="card-head comparison-head">
           <div>
-            <div class="section-eyebrow">ALLOCATION</div>
+
             <h2 id="kr-comparison-title">목표에 얼마나 가까워질까요?</h2>
             <p class="section-description">현재, 목표, 거래 후 예상 비중을 나란히 비교합니다.</p>
           </div>
@@ -457,7 +464,7 @@
       <section id="irp-orders" class="card order-card" aria-labelledby="kr-order-plan-title">
         <div class="card-head">
           <div>
-            <div class="section-eyebrow">ORDER PLAN</div>
+
             <h2 id="kr-order-plan-title">종목별 주문 계획</h2>
           </div>
           <span class="legend">
@@ -502,7 +509,7 @@
         </section>
       <section id="kr-order-panel" class="card exec" hidden>
         <div class="card-head">
-          <div><div class="section-eyebrow">EXECUTION</div><h2>주문 진행 및 결과</h2></div>
+          <div><h2>주문 진행 및 결과</h2></div>
           <span id="kr-exec-env" class="muted small"></span>
         </div>
         <div id="kr-exec-summary" class="execution-summary" role="status" hidden></div>
@@ -538,7 +545,7 @@
 
       <section id="kr-open-orders" hidden class="card" aria-labelledby="kr-open-orders-title">
         <div class="card-head">
-          <div><div class="section-eyebrow">OPEN ORDERS</div><h2 id="kr-open-orders-title">미체결 주문</h2></div>
+          <div><h2 id="kr-open-orders-title">미체결 주문</h2></div>
           <button id="kr-open-orders-refresh" class="btn small">새로고침</button>
         </div>
         <div id="kr-open-orders-list"></div>
@@ -569,7 +576,7 @@
     </div>
   </dialog>
         <section id="account-cash-details" class="card cash-details" aria-labelledby="account-cash-title">
-          <h2 id="account-cash-title">잔고 상세</h2>
+          <div class="card-head"><h2 id="account-cash-title">잔고 상세</h2></div>
           <div class="stats">
             <div class="stat"><div class="stat-label">총평가금액 <span class="stat-unit">KRW</span></div><div id="account-total" class="stat-value">—</div><div id="account-total-sub" class="stat-sub"></div></div>
             <div class="stat"><div class="stat-label">보유 종목 평가금액</div><div id="account-holdings" class="stat-value">—</div><div id="account-count" class="stat-sub"></div></div>
@@ -578,7 +585,7 @@
           </div>
           <dl id="account-cash-values"></dl>
         </section>
-        <section class="card"><div class="card-head"><div><div class="section-eyebrow">HOLDINGS</div><h2>보유 종목</h2><p id="holdings-description" class="section-description"></p></div></div>
+        <section class="card"><div class="card-head"><div><h2>보유 종목</h2><p id="holdings-description" class="section-description"></p></div></div>
           <div class="table-wrap"><table class="grid holdings-grid responsive-grid"><thead><tr><th>종목</th><th class="num">보유 수량</th><th id="account-col-third" class="num">평균 매입가</th><th class="num">현재가</th><th class="num">평가금액</th><th id="account-col-sixth" class="num">평가손익</th><th id="account-col-seventh" class="num">수익률</th></tr></thead><tbody id="account-rows"></tbody></table></div>
           <p id="account-no-holdings" class="empty" hidden>보유 중인 종목이 없습니다.</p>
         </section>
@@ -587,13 +594,13 @@
 
     </section>
     <section id="account-performance" class="card">
-      <div class="card-head"><div><div class="section-eyebrow">ACCOUNT PERFORMANCE</div><h2>계좌별 평가수익률</h2><p class="section-description">보유자산 평가손익 ÷ 매입금액입니다. 현금 입출금을 수익으로 계산하지 않으며, 매도한 종목의 실현손익·배당·세금은 포함하지 않습니다.</p></div></div>
+      <div class="card-head"><div><h2>계좌별 평가수익률</h2><p class="section-description">보유자산 평가손익 ÷ 매입금액입니다. 현금 입출금을 수익으로 계산하지 않으며, 매도한 종목의 실현손익·배당·세금은 포함하지 않습니다.</p></div></div>
       <div id="account-performance-tabs" class="history-tabs"></div>
       <p id="account-performance-status" role="status" class="editor-explanation"></p>
-      <div id="account-performance-chart"></div>
+      <div id="account-performance-chart" class="history-chart"></div>
     </section>
     <section id="broker-fills" class="card">
-      <div class="card-head"><div><div class="section-eyebrow">EXECUTIONS</div><h2>종목별 거래 결과</h2><p class="section-description">한투에서 확인된 체결과 현재 미체결을 표시합니다. 같은 주문의 체결 수량과 남은 수량은 한 줄에 표시합니다.</p></div><button id="fills-refresh" class="btn">거래 새로고침</button></div>
+      <div class="card-head"><div><h2>종목별 거래 결과</h2><p class="section-description">한투에서 확인된 체결과 현재 미체결을 표시합니다. 같은 주문의 체결 수량과 남은 수량은 한 줄에 표시합니다.</p></div><button id="fills-refresh" class="btn">거래 새로고침</button></div>
       <div class="history-filters"><label class="editor-field">계좌<select id="fills-account" class="input"><option value="us">미국주식</option><option value="domestic">국내주식</option><option value="pension">연금저축</option><option value="irp">퇴직연금 IRP</option><option value="isa">ISA</option></select></label><label class="editor-field">종목<select id="fills-symbol" class="input"><option value="">전체 종목</option></select></label></div>
       <p id="fills-status" class="editor-explanation" role="status"></p><div id="fills-groups"></div>
     </section>

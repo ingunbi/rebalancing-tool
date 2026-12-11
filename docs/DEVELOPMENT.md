@@ -1,0 +1,60 @@
+# 개발자 가이드
+
+## 에이전트와 시작하기
+
+저장소를 에이전트에서 열고 다음과 같이 지시할 수 있습니다.
+
+> AGENTS.md와 docs/USER_GUIDE.md를 읽고, 가상 환경에 설치한 뒤 한국투자증권 키 없이 로컬 데모와 테스트를 확인해 줘. 연결할 환경과 계좌 유형에 필요한 .env 변수 이름만 안내해 줘. 키와 계좌번호는 내가 직접 파일에 입력할게.
+
+데모와 테스트가 통과하면 사용자가 KIS Developers에서 키를 발급받아 `.env`에 직접 저장합니다. 연결을 확인할 때는 모의 환경의 잔고·시세 조회와 계획 계산부터 시작하세요.
+
+## 소스 지도
+
+| 경로 | 역할 |
+| --- | --- |
+| `src/kis_rebalancer/rebalance.py`, `irp_plan.py` | 목표 비중으로 수량과 예상 거래 계산 |
+| `broker.py`, `demo.py` | 브로커 인터페이스와 가상 계좌 |
+| `kis_client.py`, `kis.py` | KIS 인증과 미국주식 연동 |
+| `domestic.py`, `domestic_quotes.py`, `kr_orders.py` | 원화 계좌 잔고, 시세, 주문과 후속 상태 |
+| `web.py`, `web_auth.py` | 로컬 HTTP 서버, 라우트, 세션과 CSRF 검증 |
+| `src/kis_rebalancer/static/` | HTML, CSS, JavaScript 화면 |
+| `demo-site/` | Pyodide와 Web Worker로 실행하는 공개 데모와 GitHub Pages 빌더 |
+| `tests/` | API 응답·계산·화면 상태 회귀 테스트 |
+
+거래소나 브로커를 추가할 경우 가격·체결·주문가능수량 등 증권사별 차이를 어댑터에 두고, 기존 계획 계산에 넘기는 금액은 `Decimal`을 사용합니다. 모의 객체로 조회·부분 체결·타임아웃·중복 요청 상황을 먼저 검증하세요.
+
+## 테스트와 페이지 빌드
+
+Python 3.10 이상, 프런트엔드 회귀 테스트와 선택적 프록시 테스트에는 Node.js가 필요합니다.
+
+```sh
+python -m pip install -e '.[dev]'
+python -m pytest -q
+node --test deploy/domain-proxy/worker.test.mjs
+```
+
+소개 페이지와 공개 데모를 미리 보려면 인터넷에 연결된 상태에서 빌드합니다.
+
+```sh
+python demo-site/build.py --site dist/pages
+python -m http.server --bind 127.0.0.1 --directory dist/pages 8000
+```
+
+빌더는 다운로드한 고정 버전 런타임의 체크섬을 확인합니다. Pages는 `gh-pages` 브랜치 루트의 정적 산출물을 게시합니다. 포크에서 게시하려면 소개 페이지의 저장소 링크를 포크 주소로 맞추고 이 브랜치를 Pages의 게시 소스로 설정하세요. [GitHub Pages 게시 소스 안내](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
+
+공개 데모의 Worker는 네트워크 브로커 요청을 막고 가상 계좌만 사용합니다. 계좌 연결이 필요한 서버는 각 사용자의 컴퓨터에서 별도로 실행됩니다.
+
+## 직접 운영
+
+기본 서버는 루프백에만 바인딩합니다. 브라우저와 다른 기기에서 접속하려면 리버스 프록시에 HTTPS를 구성하고 서버에 실제 원본 주소 한 개를 지정합니다.
+
+1. 아래 명령으로 웹 비밀번호를 입력합니다. `.web-auth.json`은 `targets.yaml`과 같은 디렉터리에 둡니다.
+2. 사용자 소유의 HTTPS 프록시에서 `127.0.0.1:8765`로 연결합니다.
+3. 명령의 `balance.example.com`을 설정한 원본 주소로 바꿔 실행합니다.
+
+```sh
+python -c 'from getpass import getpass; from kis_rebalancer.web_auth import save_password; save_password(".web-auth.json", getpass("웹 비밀번호: "))'
+rebalance ui --port 8765 --no-browser --require-password --public-origin https://balance.example.com
+```
+
+호스트와 Origin 검사를 유지하세요. TLS 프록시 앞에 별개의 커스텀 도메인이 필요하면 [Cloudflare Worker 예제](../deploy/domain-proxy/README.md)를 참고하세요. 로그, 비밀번호 해시, 계좌 설정과 브로커 토큰은 서버 로컬 파일로 보관합니다. 서버 재시작 시 웹 로그인 세션은 만료됩니다.

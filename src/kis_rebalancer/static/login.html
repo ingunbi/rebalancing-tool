@@ -7,24 +7,28 @@
   <meta name="color-scheme" content="light">
   <title>Balance · 로그인</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/login.css">
+  <link rel="stylesheet" href="/base.css">
   <script src="/login.js" defer></script>
 </head>
-<body>
-  <main class="login-card">
-    <div class="brand"><span class="brand-mark" aria-hidden="true">▥</span> Balance</div>
-    <p class="eyebrow">내 계좌 한눈에</p>
-    <h1>비밀번호를 입력해 주세요</h1>
-    <p class="description">로그인하면 자산 조회와 리밸런싱 화면으로 이동합니다.</p>
+<body class="standalone-page">
+  <main class="card standalone-card">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span class="brand-wordmark">Balance</span>
+    </div>
+    <header class="standalone-heading">
+      <h1>비밀번호를 입력해 주세요</h1>
+      <p>로그인하면 자산 조회와 리밸런싱 화면으로 이동합니다.</p>
+    </header>
     <!-- 스크립트가 로드되지 않아도 비밀번호가 주소(URL)에 붙어 전송되지 않도록 POST로 고정합니다. -->
-    <form id="login-form" method="post" action="/auth/login">
+    <form id="login-form" class="standalone-form" method="post" action="/auth/login">
       <label for="password">접속 비밀번호</label>
-      <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="1024" autofocus>
-      <p id="login-error" role="alert" aria-live="polite"></p>
-      <button id="login-submit" type="submit" disabled>로그인</button>
-      <p id="login-loading" class="login-loading">로그인 화면을 불러오는 중입니다. 계속 이 문구가 보이면 새로고침해 주세요.</p>
+      <input id="password" class="input" name="password" type="password" autocomplete="current-password" required maxlength="1024" autofocus>
+      <p id="login-error" class="form-error" role="alert" aria-live="polite"></p>
+      <button id="login-submit" class="btn primary" type="submit" disabled>로그인</button>
+      <p id="login-loading" class="standalone-note">로그인 화면을 불러오는 중입니다. 계속 이 문구가 보이면 새로고침해 주세요.</p>
     </form>
-    <p class="footnote">공용 기기에서는 사용 후 로그아웃해 주세요.</p>
+    <p class="standalone-note">공용 기기에서는 사용 후 로그아웃해 주세요.</p>
   </main>
 </body>
 </html>

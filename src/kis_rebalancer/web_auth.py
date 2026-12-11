@@ -80,7 +80,6 @@ def save_password(path: str | Path, password: str) -> None:
     try:
         fd, temporary = tempfile.mkstemp(prefix=f".{path.name}-", suffix=".tmp", dir=path.parent)
         with os.fdopen(fd, "w", encoding="utf-8") as out:
-            os.fchmod(out.fileno(), 0o600)
             json.dump(encoded, out)
             out.write("\n")
             out.flush()

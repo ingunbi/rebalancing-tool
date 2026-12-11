@@ -359,8 +359,8 @@ class WebApp:
                 return self._redirect("/login")
             if len(body) > MAX_BODY:
                 raise HttpError(413, "요청이 너무 큽니다.")
-            # Public static bridge: only browser-local preferences, no API or session access.
-            if method == "GET" and path in ("/settings-transfer.html", "/settings-transfer.js"):
+            # Shared visual styles and the browser-local settings transfer are public.
+            if method == "GET" and path in ("/base.css", "/settings-transfer.html", "/settings-transfer.js"):
                 return self._static(method, path)
             if self.auth is not None:
                 auth_response = self._authenticate(method, path, headers, body)
@@ -433,10 +433,10 @@ class WebApp:
             response.headers["Set-Cookie"] = self.auth.cookie_header(session, secure=secure)
             return response
         authenticated = self.auth.authenticated(cookie)
-        if method == "GET" and path in ("/login", "/login.js", "/login.css"):
+        if method == "GET" and path in ("/login", "/login.js"):
             if path == "/login" and authenticated:
                 return self._redirect("/")
-            name = {"/login": "login.html", "/login.js": "login.js", "/login.css": "login.css"}[path]
+            name = {"/login": "login.html", "/login.js": "login.js"}[path]
             return Response(200, (STATIC / name).read_bytes(), CONTENT_TYPES[Path(name).suffix],
                             {"Content-Security-Policy": CSP.replace("form-action 'none'", "form-action 'self'")})
         if not authenticated:
@@ -480,7 +480,7 @@ class WebApp:
     def _static(self, method: str, path: str) -> Response:
         if method != "GET":
             raise HttpError(405, "지원하지 않는 요청입니다.")
-        name = {"/": "index.html", "/app.js": "app.js", "/app.css": "app.css", "/irp.js": "irp.js", "/kr-orders.js": "kr-orders.js", "/isa-targets.js": "isa-targets.js", "/nav-order.js": "nav-order.js", "/shared-settings.js": "shared-settings.js", "/account-performance.js": "account-performance.js", "/settings-transfer.html": "settings-transfer.html", "/settings-transfer.js": "settings-transfer.js"}.get(path)
+        name = {"/": "index.html", "/app.js": "app.js", "/app.css": "app.css", "/base.css": "base.css", "/irp.js": "irp.js", "/kr-orders.js": "kr-orders.js", "/isa-targets.js": "isa-targets.js", "/nav-order.js": "nav-order.js", "/shared-settings.js": "shared-settings.js", "/account-performance.js": "account-performance.js", "/settings-transfer.html": "settings-transfer.html", "/settings-transfer.js": "settings-transfer.js"}.get(path)
         if name is None:
             raise HttpError(404, "없는 페이지입니다.")
         content = (STATIC / name).read_bytes()

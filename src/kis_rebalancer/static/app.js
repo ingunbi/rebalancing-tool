@@ -103,7 +103,6 @@ function pp(x) {
   return `${v > 0 ? "+" : "−"}${Math.abs(v).toFixed(2)}%p`;
 }
 const sideText = (side) => (side === "buy" ? "매수" : "매도");
-const clock = (d) => d.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
 
 function showAlert(message) {
   const el = $("alert");
@@ -151,7 +150,7 @@ function setViewFromHash() {
   $("us-view").hidden = view !== "us";
   $("account-view").hidden = view === "us" || view === "home";
   $("view-currency").textContent = view === "home" ? "USD · KRW" : view === "us" ? "USD" : "KRW";
-  $("view-breadcrumb").textContent = view === "home" ? "전체 계좌" : view === "us" ? "미국주식 리밸런싱" : `${accountTitles[view]} 조회`;
+  $("view-breadcrumb").textContent = view === "home" ? "전체 계좌" : view === "us" ? "미국주식 리밸런싱" : `${accountTitles[view]} 리밸런싱`;
   document.querySelectorAll(".nav-link[data-view]").forEach((link) => {
     if (link.dataset.view === view) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
@@ -169,8 +168,7 @@ function setViewFromHash() {
     $("market").hidden = true;
     $("env-badge").hidden = true;
     $("account").textContent = "";
-    $("account-title").textContent = Object.hasOwn(accountTitles, view) ? `${accountTitles[view]} 리밸런싱` : `${accountTitles[view]} 조회`;
-    $("account-eyebrow").textContent = "한국투자증권 · 조회 및 리밸런싱";
+    $("account-title").textContent = `${accountTitles[view]} 리밸런싱`;
     $("account-description").textContent = accountDescriptions[view];
     const canOrder = siteOrderKinds.has(view);
     $("account-capability").textContent = canOrder ? "사이트 지정가 주문" : "사이트에서 리밸런싱 비교";
@@ -250,7 +248,7 @@ function renderHomeAmounts(data) {
     const inKrw = currency === "USD" && converted != null;
     const formatAmount = value => homeConvertedAmount(value, currency, converted);
     const caption = !total || total.total_value == null ? "합계 확인 전" : total.partial ? "확인된 금액 합계 · 일부 금액 미확인" : "조회된 자산 합계";
-    return h("section", { class: `home-currency-card ${currency.toLowerCase()}`, "aria-label": `${currency} 조회 자산` },
+    return h("section", { class: "card", "aria-label": `${currency} 조회 자산` },
       h("div", { class: "home-currency-head" },
         h("span", {}, currency === "USD" ? "달러 자산" : "원화 자산"), h("span", { class: "currency-chip" }, inKrw ? "KRW 환산" : currency)),
       h("div", { class: "home-total-value" }, formatAmount(total?.total_value)),
@@ -310,7 +308,7 @@ function renderHomeAccount(a, rate) {
         h("div", {}, h("dt", {}, a.cash_label || "조회 현금"), h("dd", {}, formatAmount(t?.cash))),
         h("div", {}, h("dt", {}, "평가손익"), h("dd", { class: Number(t?.pnl) > 0 ? "buy" : Number(t?.pnl) < 0 ? "sell" : "" }, `${Number(t?.pnl) > 0 ? "+" : ""}${formatAmount(t?.pnl)}`)))
     : h("p", { class: "home-account-message" }, a.error || a.setup_message || "계좌를 연결하면 자산과 현황을 확인할 수 있습니다.");
-  return h("article", { class: `home-account-card ${a.configured ? "connected" : "pending"}`, "data-kind": a.kind },
+  return h("article", { class: "card home-account-card", "data-kind": a.kind },
     h("div", { class: "home-account-head" },
       h("span", { class: `home-account-icon ${a.kind}`, "aria-hidden": "true" }, homeSymbols[a.kind]),
       h("div", { class: "home-account-name" }, h("h3", {}, homeTitles[a.kind]), h("span", {}, a.account || "한국투자증권")),
@@ -810,7 +808,7 @@ function renderPlan(p) {
   $("no-sell").checked = !p.allow_sell;
   $("plan-meta").textContent = state.execId
     ? "확인한 계획의 주문 진행 상황을 보여드립니다."
-    : `${clock(new Date(state.planAt))} 조회 · 미국주식 · USD 기준`;
+    : `조회 ${dateTime(state.planAt)} · 한국시간 · USD 기준`;
 
   $("stat-total").textContent = usd(p.total_value);
   $("stat-total-sub").textContent = Number(p.reserved_cash) > 0 ? `별도 보유 현금 ${usd(p.reserved_cash)} 제외` : "목표 종목 평가액 + 사용할 현금";

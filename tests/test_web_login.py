@@ -34,7 +34,7 @@ def app(tmp_path, monkeypatch, password_hash):
         "app.css": "private style",
         "login.html": "public password form",
         "login.js": "public login script",
-        "login.css": "public login style",
+        "base.css": "public shared style",
     }.items():
         (static / name).write_text(content)
     monkeypatch.setattr(web, "STATIC", static)
@@ -87,7 +87,7 @@ def test_anonymous_pages_never_reveal_source_or_configuration(app, path):
     assert response.body == b""
 
 
-@pytest.mark.parametrize("path", ["/login", "/login.js", "/login.css"])
+@pytest.mark.parametrize("path", ["/login", "/login.js", "/base.css"])
 def test_login_assets_are_public_without_app_token(app, path):
     response = call(app, "GET", path, token=None)
     assert response.status == 200 and response.body.startswith(b"public")
