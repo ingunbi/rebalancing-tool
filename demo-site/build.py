@@ -136,7 +136,16 @@ def build(output: Path, *, site: bool = False) -> None:
     demo_script_version = hashlib.sha256(demo_script).hexdigest()[:12]
     html = html.replace("</head>", f'  <meta http-equiv="Content-Security-Policy" content="{CSP}">\n'
                                   f'  <script src="./browser-demo.js?v={demo_script_version}"></script>\n</head>')
-    html = html.replace("__TOKEN__", "browser-demo").replace("__AUTH_ENABLED__", "false")
+    demo_metadata = {
+        "__TOKEN__": "browser-demo",
+        "__AUTH_ENABLED__": "false",
+        "__ACCOUNT_PROFILES__": "false",
+        "__ACCOUNT_SCOPE_ID__": "",
+        "__ACCOUNT_SCOPE_KIND__": "",
+        "__ACCOUNT_SCOPE_NAME__": "",
+    }
+    for marker, value in demo_metadata.items():
+        html = html.replace(marker, value)
     html = html.replace('      <button id="logout"', RESET_BUTTON + '\n      <button id="logout"')
     main = re.search(r'<main\s+id="main-content"[^>]*>', html)
     if not main:

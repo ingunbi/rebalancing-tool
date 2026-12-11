@@ -111,8 +111,9 @@ def _cash_usage(value) -> CashUsage:
     return CashUsage(mode, Decimal("0") if mode == "all" else amount)
 
 
-def defaults(targets: list[Target]) -> Preferences:
-    validate_targets(targets)
+def defaults(targets: list[Target], *, allow_empty: bool = False) -> Preferences:
+    if targets or not allow_empty:
+        validate_targets(targets)
     weight_map = {target.symbol: target.weight * Decimal("100") for target in targets}
     weights = _weights(weight_map, tuple(weight_map))
     return Preferences(weights, CashUsage())
@@ -179,8 +180,8 @@ def decode_json(raw: str | bytes):
     return json.loads(raw, parse_float=Decimal, parse_constant=_constant, object_pairs_hook=_unique_pairs)
 
 
-def load(targets_path: str | Path, targets: list[Target]) -> tuple[Preferences, bool]:
-    base = defaults(targets)
+def load(targets_path: str | Path, targets: list[Target], *, allow_empty: bool = False) -> tuple[Preferences, bool]:
+    base = defaults(targets, allow_empty=allow_empty)
     path = path_for(targets_path)
     try:
         if path.stat().st_size > 64 * 1024:
@@ -197,18 +198,18 @@ def load(targets_path: str | Path, targets: list[Target]) -> tuple[Preferences, 
     return parse(data, base), True
 
 
-def resolve(targets_path: str | Path, targets: list[Target], overrides: dict) -> Preferences:
+def resolve(targets_path: str | Path, targets: list[Target], overrides: dict, *, allow_empty: bool = False) -> Preferences:
     # A complete draft can replace a damaged preferences file.
     complete = {"weights", "cash_usage"} <= overrides.keys()
     if complete and {"buy_limit", "symbols"} <= overrides.keys():
-        base = defaults(targets)
+        base = defaults(targets, allow_empty=allow_empty)
     else:
         try:
-            base, _ = load(targets_path, targets)
+            base, _ = load(targets_path, targets, allow_empty=allow_empty)
         except PreferencesError:
             if not complete:
                 raise
-            base = defaults(targets)
+            base = defaults(targets, allow_empty=allow_empty)
     return parse(overrides, base)
 
 

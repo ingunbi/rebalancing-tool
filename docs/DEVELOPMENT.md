@@ -28,6 +28,7 @@ python3 -m venv .venv
 | `kis_client.py`, `kis.py` | KIS 인증과 미국주식 연동 |
 | `domestic.py`, `domestic_quotes.py`, `kr_orders.py` | 원화 계좌 잔고, 시세, 주문과 후속 상태 |
 | `web.py`, `web_auth.py` | 로컬 HTTP 서버, 라우트, 세션과 CSRF 검증 |
+| `account_dispatch.py`, `account_profiles.py` | 계좌별 요청 분리, 연결 전 계좌 삭제, 연결 해제 기록 |
 | `src/kis_rebalancer/static/` | HTML, CSS, JavaScript 화면 |
 | `demo-site/` | Pyodide와 Web Worker로 실행하는 공개 데모와 GitHub Pages 빌더 |
 | `tests/` | API 응답·계산·화면 상태 회귀 테스트 |
@@ -57,7 +58,7 @@ python -m http.server --bind 127.0.0.1 --directory dist/pages 8000
 
 ### 실제 브라우저 테스트
 
-[Demo browser tests 워크플로](../.github/workflows/demo-browser.yml)는 `main`으로 푸시하거나 PR을 열면 공개 데모를 새로 빌드하고 Chromium에서 검사합니다. 미국주식 목표 종목 추가·삭제, 달러·원화 금액의 천 단위 표시, 저장 후 새로고침 복원을 가상 계좌로 확인합니다.
+[Demo browser tests 워크플로](../.github/workflows/demo-browser.yml)는 `main`으로 푸시하거나 PR을 열면 공개 데모를 새로 빌드하고 Chromium에서 검사합니다. 목표 종목 추가·삭제, 금액의 천 단위 표시, 저장 후 새로고침 복원과 함께 연결 전 계좌 삭제 및 연결된 계좌의 해제를 확인합니다.
 
 로컬에서 동일한 테스트를 실행하려면 저장소 루트에서 다음 명령을 실행합니다.
 
@@ -72,15 +73,30 @@ npm --prefix demo-site/e2e test
 
 ## 직접 운영
 
-기본 서버는 루프백에만 바인딩합니다. 브라우저와 다른 기기에서 접속하려면 리버스 프록시에 HTTPS를 구성하고 서버에 실제 원본 주소 한 개를 지정합니다.
+### 내 컴퓨터에서 비밀번호 로그인
 
-1. 아래 명령으로 웹 비밀번호를 입력합니다. `.web-auth.json`은 `targets.yaml`과 같은 디렉터리에 둡니다.
-2. 사용자 소유의 HTTPS 프록시에서 `127.0.0.1:8765`로 연결합니다.
-3. 명령의 `balance.example.com`을 설정한 원본 주소로 바꿔 실행합니다.
+저장소 루트에서 웹 비밀번호를 만든 뒤 로그인 보호를 켜고 서버를 실행합니다. `.web-auth.json`은 `targets.yaml`과 같은 디렉터리에 둡니다. 이미 웹 비밀번호를 설정했다면 서버 시작 명령만 실행합니다.
+
+**macOS·Linux**
 
 ```sh
-python -c 'from getpass import getpass; from kis_rebalancer.web_auth import save_password; save_password(".web-auth.json", getpass("웹 비밀번호: "))'
-rebalance ui --port 8765 --no-browser --require-password --public-origin https://balance.example.com
+.venv/bin/python -c 'from getpass import getpass; from kis_rebalancer.web_auth import save_password; save_password(".web-auth.json", getpass("웹 비밀번호: "))'
+.venv/bin/rebalance --env-file .env --targets targets.yaml ui --port 8765 --require-password
+```
+
+**Windows PowerShell**
+
+```powershell
+.\.venv\Scripts\python.exe -c "from getpass import getpass; from kis_rebalancer.web_auth import save_password; save_password('.web-auth.json', getpass('웹 비밀번호: '))"
+.\.venv\Scripts\rebalance.exe --env-file .env --targets targets.yaml ui --port 8765 --require-password
+```
+
+### 다른 기기에서 접속
+
+사용자 소유의 HTTPS 프록시에서 `127.0.0.1:8765`로 연결합니다. 아래 예시의 `balance.example.com`을 설정한 공개 주소로 바꾼 뒤 실행합니다.
+
+```sh
+.venv/bin/rebalance --env-file .env --targets targets.yaml ui --port 8765 --no-browser --require-password --public-origin https://balance.example.com
 ```
 
 호스트와 Origin 검사를 유지하세요. TLS 프록시 앞에 별개의 커스텀 도메인이 필요하면 [Cloudflare Worker 예제](../deploy/domain-proxy/README.md)를 참고하세요. 로그, 비밀번호 해시, 계좌 설정과 브로커 토큰은 서버 로컬 파일로 보관합니다. 서버 재시작 시 웹 로그인 세션은 만료됩니다.

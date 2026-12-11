@@ -9,6 +9,8 @@ from . import irp_plan
 
 MENU = 'balance.navigation-order.v1'
 KINDS = ['home', 'us', 'domestic', 'pension', 'irp', 'isa']
+MENU_PROFILE = re.compile(r'account:[0-9a-f]{32}')
+MAX_MENU_ITEMS = 1500  # Keep the list within the web server's 64 KiB request limit.
 ACCOUNT_NAME = re.compile(r'balance\.account-name\.v1\.(us|domestic|isa|pension|irp)')
 ACCOUNT_NAME_CONTROL = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]')
 DRAFT = re.compile(r'balance\.(domestic|pension|irp|isa)\.draft\.v1\.(?:(real|mock)\.[0-9*\-]{1,40}|demo\.데모 계좌)')
@@ -20,7 +22,9 @@ class Conflict(ConfigError):
 
 def validate(key, value):
     if key == MENU:
-        if not isinstance(value, list) or len(value) != len(KINDS) or not all(isinstance(v,str) for v in value) or set(value) != set(KINDS):
+        if (not isinstance(value, list) or not len(KINDS) <= len(value) <= MAX_MENU_ITEMS
+                or not all(isinstance(item, str) and (item in KINDS or MENU_PROFILE.fullmatch(item)) for item in value)
+                or len(set(value)) != len(value) or not set(KINDS).issubset(value)):
             raise ConfigError('메뉴 순서에는 모든 메뉴를 한 번씩 포함하세요.')
         return value
     if isinstance(key, str) and ACCOUNT_NAME.fullmatch(key):

@@ -510,10 +510,10 @@ class OrderService:
         job.update(state=state, message=message)
         self.save(job, queue=True)
 
-    def process_deferred(self):
+    def process_deferred(self, *, excluded_kinds=()):
         """Run under the same server lock as interactive orders."""
         for job in self.queued():
-            if job['state'] == 'waiting':
+            if job['state'] == 'waiting' and job['kind'] not in excluded_kinds:
                 self.resume_deferred(job)
 
     def resume_deferred(self, job):

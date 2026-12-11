@@ -5,6 +5,7 @@ targets.yaml
 *.local.yaml
 .kis_token*.json
 .web-auth*.json
+.balance-accounts/
 *.web.json
 logs/
 history/

@@ -50,11 +50,18 @@
   function readSetupState() {
     try {
       const saved = JSON.parse(sessionStorage.getItem(setupStateKey));
-      if (saved?.base && Array.isArray(saved.accounts)) return saved;
+      if (saved?.base && Array.isArray(saved.accounts)) {
+        // Older setup previews treated a saved name as registration of an unconnected base slot.
+        if (!Array.isArray(saved.draftBaseKinds)) {
+          saved.draftBaseKinds = Object.keys(previewProducts).filter(kind =>
+            Object.hasOwn(saved.base.settings || {}, nameKey(kind)) && !saved.base.linked?.includes(kind));
+        }
+        return saved;
+      }
     } catch {
       // A new preview can still be used while storage is unavailable.
     }
-    return { base: newScope(), accounts: [] };
+    return { base: newScope(), accounts: [], draftBaseKinds: [] };
   }
 
   function storeSetupState(state = setupState) {
@@ -120,6 +127,57 @@
       ? activeAccount.kind === kind && !activeAccount.removed
       : !isBaseAccountRemoved(kind);
     return available && linkedInPreview.has(kind);
+  }
+
+  function markDraft(kind) {
+    if (activeAccount || !Object.hasOwn(previewProducts, kind) || isLinkedAccount(kind) || isBaseAccountRemoved(kind)) {
+      throw new Error("연결 전 가상 계좌를 확인해 주세요.");
+    }
+    const draftBaseKinds = setupState.draftBaseKinds || [];
+    if (draftBaseKinds.includes(kind)) return;
+    const updated = [...draftBaseKinds, kind];
+    if (!storeSetupState({ ...setupState, draftBaseKinds: updated })) {
+      throw new Error("이 탭에 가상 계좌를 저장하지 못했습니다. 브라우저 저장 설정을 확인해 주세요.");
+    }
+    setupState.draftBaseKinds = updated;
+  }
+
+  function canDeleteDraft(kind) {
+    if (!Object.hasOwn(previewProducts, kind) || isLinkedAccount(kind)) return false;
+    const keys = Object.keys(activeScope.settings);
+    if (activeAccount) {
+      return activeAccount.kind === kind && !activeAccount.removed && !activeScope.linked.length
+        && !activeScope.preferences && keys.every(key => key === nameKey(kind));
+    }
+    return !isBaseAccountRemoved(kind) && setupState.draftBaseKinds?.includes(kind) === true
+      && (kind !== "us" || !activeScope.preferences)
+      && !keys.some(key => key.startsWith(`balance.${kind}.draft.v1.`));
+  }
+
+  function deleteDraft(kind) {
+    if (!canDeleteDraft(kind)) throw new Error("삭제할 연결 전 가상 계좌를 확인해 주세요.");
+
+    const settings = { ...activeScope.settings };
+    delete settings[nameKey(kind)];
+    const changes = activeAccount
+      ? { accounts: setupState.accounts.map(account => account === activeAccount ? { ...account, removed: true, scope: newScope() } : account) }
+      : {
+        base: { ...activeScope, settings },
+        removedBaseKinds: [...(setupState.removedBaseKinds || []), kind],
+        draftBaseKinds: setupState.draftBaseKinds.filter(accountKind => accountKind !== kind),
+      };
+    if (!storeSetupState({ ...setupState, ...changes })) {
+      throw new Error("이 탭에 삭제를 저장하지 못했습니다. 브라우저 저장 설정을 확인해 주세요.");
+    }
+
+    // Keep removed IDs reserved so old links cannot open a later account.
+    activeScope.settings = settings;
+    if (activeAccount) activeAccount.removed = true;
+    else {
+      setupState.removedBaseKinds = changes.removedBaseKinds;
+      setupState.draftBaseKinds = changes.draftBaseKinds;
+    }
+    return setupUrl("home");
   }
 
   function removeLinkedAccount(kind) {
@@ -220,6 +278,9 @@
     if (setupPreview) Object.assign(window.browserDemoSetup, {
       addAdditionalAccount,
       listAdditionalAccounts,
+      markDraft,
+      canDeleteDraft,
+      deleteDraft,
       isBaseAccountRemoved,
       isLinkedAccount,
       removeLinkedAccount,

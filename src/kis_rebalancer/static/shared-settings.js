@@ -1,7 +1,7 @@
 "use strict";
 (() => {
-  const browserCacheEnabled = !window.browserDemoSetup;
   let entries = {};
+  const browserCache = !window.browserDemoSetup && !window.accountProfiles?.activeId;
   const allowed = key => key === 'balance.navigation-order.v1'
     || /^balance\.account-name\.v1\.(us|domestic|isa|pension|irp)$/.test(key)
     || /^balance\.(domestic|pension|irp|isa)\.draft\.v1\.(?:(real|mock)\.[0-9*\-]{1,40}|demo\.데모 계좌)$/.test(key);
@@ -15,8 +15,8 @@
     return result;
   }
   function cache(key, value) {
-    if (!browserCacheEnabled) return;
-    try { localStorage.setItem(key, JSON.stringify(value)); } catch {}
+    if (!browserCache) return;
+    try{localStorage.setItem(key,JSON.stringify(value));}catch{}
   }
   async function refresh() {
     entries=(await api('GET')).entries;
@@ -29,7 +29,7 @@
   }
   const ready=(async()=>{
     await refresh();
-    if (!browserCacheEnabled) return;
+    if (!browserCache) return;
     // Only migrate missing keys: an old browser must never overwrite server settings.
     let keys=[];
     try {keys=Object.keys(localStorage).filter(allowed);}catch{}

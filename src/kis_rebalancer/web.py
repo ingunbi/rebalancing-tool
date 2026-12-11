@@ -23,9 +23,10 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 from urllib.parse import urlsplit
 
 import requests
@@ -53,6 +54,10 @@ from .order_changes import OrderChanges
 from . import history as history_mod, preferences, irp_plan, shared_settings, trade_history, fills, kr_orders
 from .rebalance import PlanError
 from .web_auth import AuthError, PasswordAuth
+
+if TYPE_CHECKING:
+    from .account_dispatch import AccountDispatch
+    from .account_profiles import Profile
 
 STATIC = Path(__file__).parent / "static"
 PLAN_TTL = 300.0  # 계산 후 이 시간(초)이 지난 계획으로는 주문하지 않습니다.
@@ -313,6 +318,8 @@ class WebApp:
         auth: PasswordAuth | None = None,
         public_origin: str | None = None,
         history=None,
+        scope_profile: Profile | None = None,
+        navigation_dispatch: AccountDispatch | None = None,
     ):
         self.targets_path = Path(targets_path)
         self.fill_store = fills.FillStore(Path(targets_path).parent / "history" / "fills")
@@ -333,6 +340,9 @@ class WebApp:
         self.clock = clock
         self.log_dir = Path(log_dir)
         self.account_provider = account_provider
+        self.scope_profile = scope_profile
+        self.account_dispatch: AccountDispatch | None = None
+        self.navigation_dispatch = navigation_dispatch
         self.kr_orders = kr_orders.OrderService(account_provider, Path(targets_path).parent / "history" / "kr-orders")
         self.order_changes = OrderChanges(self.targets_path.parent / "history" / "order-changes",
                                           clock, self._order_change_context, self._guard_order_change,
@@ -365,6 +375,11 @@ class WebApp:
             # Shared visual styles and the browser-local settings transfer are public.
             if method == "GET" and path in ("/base.css", "/settings-transfer.html", "/settings-transfer.js"):
                 return self._static(method, path)
+            if (self.account_dispatch is not None and parts.query and self.auth is not None
+                    and self.auth.authenticated(headers.get("cookie", ""))):
+                scoped = self.account_dispatch.route(method, parts, headers, body)
+                if scoped is not None:
+                    return scoped
             if self.auth is not None:
                 auth_response = self._authenticate(method, path, headers, body)
                 if auth_response is not None:
@@ -372,12 +387,24 @@ class WebApp:
             if not path.startswith("/api/"):
                 return self._static(method, path)
             self._check_token(headers)
+            self._require_active_scope()
+            navigation = self.account_dispatch or self.navigation_dispatch
+            if navigation is not None and method in {"GET", "POST"} and path.rstrip("/") == "/api/account-navigation":
+                data = self._json_body(body) if method == "POST" else {}
+                return self._json(200, navigation.navigation(method, data))
             if method == "GET" and path.rstrip("/") == "/api/history":
                 return self._json(200, self.history_summary())
             with self._lock:
+                self._require_active_scope()
                 if self.kr_orders.demo:
                     self.kr_orders.process_deferred()
+                if (self.scope_profile is not None and self.navigation_dispatch is not None
+                        and method == "POST" and path.rstrip("/") == "/api/account-profile/delete"):
+                    if not body or self._json_body(body):
+                        raise ConfigError("삭제할 계좌 요청을 확인해 주세요.")
+                    return self._json(200, self.navigation_dispatch.delete_draft(self.scope_profile.id))
                 if method == "POST" and path.rstrip("/") in ("/api/plan", "/api/preferences"):
+                    self._require_available_account("us")
                     self._require_editable()
                     self.latest = None  # 형식·검증 오류가 있어도 이전 계획으로 실행하지 못합니다.
                 data = self._json_body(body) if method == "POST" else {}
@@ -483,13 +510,18 @@ class WebApp:
     def _static(self, method: str, path: str) -> Response:
         if method != "GET":
             raise HttpError(405, "지원하지 않는 요청입니다.")
-        name = {"/": "index.html", "/app.js": "app.js", "/app.css": "app.css", "/base.css": "base.css", "/irp.js": "irp.js", "/kr-orders.js": "kr-orders.js", "/isa-targets.js": "isa-targets.js", "/nav-order.js": "nav-order.js", "/shared-settings.js": "shared-settings.js", "/account-performance.js": "account-performance.js", "/settings-transfer.html": "settings-transfer.html", "/settings-transfer.js": "settings-transfer.js"}.get(path)
+        name = {"/": "index.html", "/app.js": "app.js", "/app.css": "app.css", "/base.css": "base.css", "/irp.js": "irp.js", "/kr-orders.js": "kr-orders.js", "/isa-targets.js": "isa-targets.js", "/nav-order.js": "nav-order.js", "/shared-settings.js": "shared-settings.js", "/account-performance.js": "account-performance.js", "/account-profiles.js": "account-profiles.js", "/settings-transfer.html": "settings-transfer.html", "/settings-transfer.js": "settings-transfer.js"}.get(path)
         if name is None:
             raise HttpError(404, "없는 페이지입니다.")
         content = (STATIC / name).read_bytes()
         if name == "index.html":
             content = content.replace(b"__TOKEN__", self.token.encode())
             content = content.replace(b"__AUTH_ENABLED__", b"true" if self.auth else b"false")
+            profile = self.scope_profile
+            content = content.replace(b"__ACCOUNT_PROFILES__", b"true" if self.account_dispatch is not None or profile else b"false")
+            content = content.replace(b"__ACCOUNT_SCOPE_ID__", profile.id.encode() if profile else b"")
+            content = content.replace(b"__ACCOUNT_SCOPE_KIND__", profile.kind.encode() if profile else b"")
+            content = content.replace(b"__ACCOUNT_SCOPE_NAME__", escape(profile.default_name).encode() if profile else b"")
         security = {
             "Cache-Control": "no-store",
             "Content-Security-Policy": CSP,
@@ -501,7 +533,16 @@ class WebApp:
 
     def _route(self, method: str, path: str, data: dict) -> dict:
         parts = path.strip("/").split("/")[1:]  # "api" 다음부터
+        self._check_account_route(method, parts, data)
         match method, parts:
+            case "POST", ["account-unlink"]:
+                return self._unlink_account(data)
+            case "GET", ["account-profiles"] if self.account_dispatch is not None:
+                return self.account_dispatch.profiles()
+            case "POST", ["account-profiles"] if self.account_dispatch is not None:
+                return self.account_dispatch.create(data)
+            case "GET", ["account-balance"] if self.scope_profile is not None and self.scope_profile.kind == "us":
+                return self._scoped_us_balance()
             case "GET", ["accounts", kind, "connection"] if kind in AccountProvider.connection_kinds:
                 connection = self.account_provider.account_connection(kind) if self._account_connect_enabled() else None
                 if connection is None:
@@ -519,7 +560,12 @@ class WebApp:
                     raise HttpError(403, "로그인 보호가 적용된 계좌 화면에서 연결할 수 있습니다.", "connection_disabled")
                 if kind == "us":
                     self._require_editable()
-                result = self.account_provider.connect_account(kind, data)
+                if self.account_dispatch is None:
+                    result = self.account_provider.connect_account(kind, data)
+                else:
+                    result = self.account_dispatch.connect_primary(
+                        kind, data, lambda: self.account_provider.connect_account(kind, data)
+                    )
                 self._latest_overview = None
                 self._fill_cache.pop(kind, None)
                 return result
@@ -570,6 +616,9 @@ class WebApp:
                         "limit_price": record["limit_price"], "currency": "KRW", "order_no": record["order_no"], "code": "",
                         "status": record["state"] if record["state"] in ("accepted", "rejected", "externally_checked") else "unknown",
                     })
+                unlinked = self._unlinked_base_kinds()
+                if unlinked:
+                    result["entries"] = [entry for entry in result["entries"] if entry.get("kind") not in unlinked]
                 result["entries"].sort(key=lambda r: r.get("at") or "", reverse=True)
                 result["truncated"] = result["truncated"] or len(result["entries"]) > 2000
                 result["entries"] = result["entries"][:2000]
@@ -641,6 +690,39 @@ class WebApp:
     def _targets(self):
         return load_targets(self.targets_path)
 
+    def _scope_active(self) -> bool:
+        if self.scope_profile is None:
+            return True
+        if self.navigation_dispatch is not None:
+            return self.navigation_dispatch.store.active(self.scope_profile)
+        return self.scope_profile.directory.is_dir()
+
+    def _require_active_scope(self) -> None:
+        if not self._scope_active():
+            raise HttpError(404, "등록된 추가 계좌를 찾을 수 없습니다.", "account_not_found")
+
+    def _unlinked_base_kinds(self) -> set[str]:
+        if self.account_dispatch is None:
+            return set()
+        return {kind for kind in AccountProvider.connection_kinds if self.account_dispatch.base_unlinked(kind)}
+
+    def _require_available_account(self, kind: str) -> None:
+        if self.account_dispatch is not None and self.account_dispatch.base_unlinked(kind):
+            raise HttpError(404, "연결을 해제한 계좌입니다. 홈에서 계좌를 선택해 주세요.", "account_unlinked")
+
+    def _check_account_route(self, method: str, parts: list[str], data: dict) -> None:
+        match parts:
+            case ["accounts" | "fills", kind, *_]:
+                self._require_available_account(kind)
+            case ["status" | "preferences" | "plan" | "orders" | "execute", *_]:
+                self._require_available_account("us")
+            case ["settings"] if method == "POST" and isinstance(key := data.get("key"), str):
+                match = shared_settings.ACCOUNT_NAME.fullmatch(key) or shared_settings.DRAFT.fullmatch(key)
+                if match:
+                    self._require_available_account(match.group(1))
+            case [kind, *_] if kind in AccountProvider.connection_kinds:
+                self._require_available_account(kind)
+
     def _provided_kinds(self) -> tuple[str, ...]:
         if self.account_provider is None:
             return ()
@@ -667,10 +749,43 @@ class WebApp:
         if self.account_provider is not None:
             provided = {profile["kind"]: profile for profile in self.account_provider.profiles()}
         # 연금·ISA는 각각의 계좌 연결이 필요합니다. 기본 계좌나 과거 보유내역으로 대체하지 않습니다.
-        return {"accounts": [provided.get(kind) or unconfigured_account(kind) for kind in ACCOUNT_TITLES]}
+        unlinked = self._unlinked_base_kinds()
+        return {"accounts": [provided.get(kind) or unconfigured_account(kind) for kind in ACCOUNT_TITLES if kind not in unlinked]}
 
     def _account_connect_enabled(self) -> bool:
         return self.auth is not None and isinstance(self.account_provider, AccountProvider) and not self.account_provider.demo
+
+    def _unlink_account(self, data: dict) -> dict:
+        dispatch = self.navigation_dispatch if self.scope_profile is not None else self.account_dispatch
+        if dispatch is None or not self._account_connect_enabled():
+            raise HttpError(404, "없는 API 입니다.")
+        kind = data.get("kind")
+        if set(data) != {"kind"} or kind not in AccountProvider.connection_kinds:
+            raise ConfigError("연결을 해제할 계좌 유형을 확인해 주세요.")
+        if self.scope_profile is not None and kind != self.scope_profile.kind:
+            raise HttpError(404, "이 계좌에서 사용할 수 없는 API입니다.", "account_route")
+        self._require_available_account(kind)
+        connection = self.account_provider.account_connection(kind)
+        if connection is None:
+            raise HttpError(409, "아직 연결된 계좌가 없습니다.", "account_not_connected")
+        if kind == "us":
+            self._require_editable()
+        if kind in kr_orders.KINDS:
+            try:
+                self.kr_orders.blocked_account(kr_orders.account_identity(connection.credentials))
+            except ConfigError as exc:
+                raise HttpError(409, str(exc), "account_unlink_busy") from exc
+
+        result = dispatch.unlink_profile(self.scope_profile) if self.scope_profile else dispatch.unlink_base(kind)
+        if kind == "us":
+            self.latest = None
+        self.kr_orders.plans.pop(kind, None)
+        self._fill_cache.pop(kind, None)
+        self._latest_overview = None
+        self.order_changes.tickets = {
+            token: ticket for token, ticket in self.order_changes.tickets.items() if ticket.kind != kind
+        }
+        return result
 
     def _reconnect_account(self, kind: str, data: dict) -> dict:
         if not self._account_connect_enabled():
@@ -727,10 +842,17 @@ class WebApp:
 
     def overview(self) -> dict:
         """계좌별 읽기 전용 잔고와 환산 총액을 조회합니다."""
-        us = self._overview_us()
-        exchange_rate = us.pop('exchange_rate', None)
-        accounts = [us]
+        self._require_active_scope()
+        unlinked = self._unlinked_base_kinds()
+        accounts = []
+        exchange_rate = None
+        if "us" not in unlinked:
+            us = self._overview_us()
+            exchange_rate = us.pop('exchange_rate', None)
+            accounts.append(us)
         for kind in ACCOUNT_TITLES:
+            if kind in unlinked:
+                continue
             try:
                 snapshot = self.account_snapshot(kind)
                 totals = snapshot.get("totals") or {}
@@ -793,6 +915,8 @@ class WebApp:
         return result
 
     def execution_history(self, kind, *, refresh=False):
+        self._require_active_scope()
+        self._require_available_account(kind)
         if self.kr_orders.demo and kind in kr_orders.KINDS:
             broker = self.kr_orders.client(kind)
             entries = broker.executions()
@@ -894,9 +1018,13 @@ class WebApp:
         if self.history is None:
             return {**base, **history_mod.summarize([])}
         try:
-            records = self.history.load(with_rates=True)
+            unlinked = self._unlinked_base_kinds()
+            records = self.history.load(with_rates="us" not in unlinked)
         except ValueError as exc:
             raise HttpError(500, str(exc), "history") from exc
+        if unlinked:
+            records = [{**record, "accounts": {kind: account for kind, account in record.get("accounts", {}).items()
+                                                if kind not in unlinked}} for record in records]
         return {**base, **history_mod.summarize(records), "accounts": history_mod.account_returns(records, self._latest_overview)}
 
     def _overview_us(self) -> dict:
@@ -987,9 +1115,10 @@ class WebApp:
 
     def get_preferences(self) -> dict:
         targets, _ = self._targets()
-        default = preferences.defaults(targets).to_json()
+        allow_empty = self.scope_profile is not None
+        default = preferences.defaults(targets, allow_empty=allow_empty).to_json()
         try:
-            chosen, saved = preferences.load(self.targets_path, targets)
+            chosen, saved = preferences.load(self.targets_path, targets, allow_empty=allow_empty)
         except preferences.PreferencesError as exc:
             raise HttpError(400, str(exc), "preferences", defaults=default) from exc
         return {**chosen.to_json(), "defaults": default, "saved": saved}
@@ -998,15 +1127,30 @@ class WebApp:
         self._require_editable()
         self.latest = None
         targets, _ = self._targets()
-        chosen = preferences.resolve(self.targets_path, targets, data)
+        allow_empty = self.scope_profile is not None
+        chosen = preferences.resolve(self.targets_path, targets, data, allow_empty=allow_empty)
         preferences.save(self.targets_path, chosen)
-        return {**chosen.to_json(), "defaults": preferences.defaults(targets).to_json(), "saved": True}
+        return {**chosen.to_json(), "defaults": preferences.defaults(targets, allow_empty=allow_empty).to_json(), "saved": True}
+
+    def _scoped_us_balance(self) -> dict:
+        _, settings = self._targets()
+        try:
+            snapshot = self.broker_factory(settings).snapshot()
+        except KISError as exc:
+            if exc.invalid_app_credentials:
+                raise self._balance_credentials_error() from exc
+            raise
+        except requests.RequestException as exc:
+            raise HttpError(502, "계좌 잔고를 조회하지 못했습니다. 연결 상태를 확인하고 다시 조회하세요.", "account_connection") from exc
+        holdings = sum((position.value for position in snapshot.positions.values()), Decimal(0))
+        return {"cash": str(snapshot.cash), "holdings_value": str(holdings),
+                "total_value": str(holdings + snapshot.cash), "holding_count": len(snapshot.positions)}
 
     def create_plan(self, *, no_sell: bool, overrides: dict | None = None) -> dict:
         self._require_editable()
         self.latest = None
         targets, settings = self._targets()
-        chosen = preferences.resolve(self.targets_path, targets, overrides or {})
+        chosen = preferences.resolve(self.targets_path, targets, overrides or {}, allow_empty=self.scope_profile is not None)
         settings = chosen.apply_settings(settings)
         broker = self.broker_factory(settings)
         try:
@@ -1365,6 +1509,8 @@ class WebApp:
 
     def restore_auto_execution(self):
         """Restore only orders explicitly authorised for automatic follow-up."""
+        if not self._scope_active() or "us" in self._unlinked_base_kinds():
+            return
         for path in sorted(self.log_dir.glob('rebalance-*.json'), reverse=True):
             try:
                 log = json.loads(path.read_text())
@@ -1440,6 +1586,8 @@ class WebApp:
         self._save(ex)
 
     def process_us_auto_buy(self, now=None):
+        if not self._scope_active() or "us" in self._unlinked_base_kinds():
+            return
         ex = self._active()
         if not ex or ex.state != 'awaiting_buys' or not ex.log.get('auto_buy'):
             return
@@ -1690,10 +1838,13 @@ def serve(*, targets_path: str, env_file: str, demo: bool, port: int, open_brows
     def history_rates(start, end):
         from .kis import KISOverseasBroker
 
-        try:
-            return KISOverseasBroker(load_credentials(env_file)).usd_krw_daily_rates(start, end)
-        except (ConfigError, KISError, requests.RequestException):
-            return {}  # 원본 통화 기록은 환율 조회가 실패해도 보여 줍니다.
+        with app._lock:
+            if "us" in app._unlinked_base_kinds():
+                return {}
+            try:
+                return KISOverseasBroker(load_credentials(env_file)).usd_krw_daily_rates(start, end)
+            except (ConfigError, KISError, requests.RequestException):
+                return {}  # 원본 통화 기록은 환율 조회가 실패해도 보여 줍니다.
 
     # 데모는 예시 추이를 메모리에만 두고 파일에 쓰지 않습니다.
     history_store = (history_mod.MemoryHistoryStore(history_mod.demo_records(datetime.now(history_mod.KST).date()))
@@ -1714,11 +1865,16 @@ def serve(*, targets_path: str, env_file: str, demo: bool, port: int, open_brows
         account_provider=AccountProvider(env_file=env_file, demo=demo),
         history=history_store,
     )
+    if auth is not None and not demo:
+        from .account_dispatch import AccountDispatch
+
+        app.account_dispatch = AccountDispatch(app)
+
     def take_daily_snapshot():
-        overview = app.overview()
-        if any(row['kind'] == 'irp' and row['configured'] for row in overview['accounts']):
-            # The broker only exposes the current IRP day, so capture it before rollover.
-            with app._lock:
+        with app._lock:
+            overview = app.overview()
+            if any(row['kind'] == 'irp' and row['configured'] for row in overview['accounts']):
+                # The broker only exposes the current IRP day, so capture it before rollover.
                 app.execution_history('irp', refresh=True)
         return overview
 
@@ -1726,25 +1882,72 @@ def serve(*, targets_path: str, env_file: str, demo: bool, port: int, open_brows
         history_store, take_daily_snapshot, log=lambda message: console.print(f"[dim]{message}[/]"))
     stop_deferred = threading.Event()
 
-    def watch_deferred():
-        while not stop_deferred.wait(10):
-            with app._lock:
-                try:
-                    app.process_us_auto_buy()
-                except Exception:
-                    active = app._active()
-                    if active and active.log.get('auto_buy'):
-                        active.log['auto_check_error'] = True
-                    print("미국주식 자동 매수 조회를 완료하지 못했습니다.", file=sys.stderr)
+    def follow_orders(current: WebApp):
+        with current._lock:
+            if not current._scope_active():
+                return
             try:
-                with app._lock:
-                    app.kr_orders.process_deferred()
+                current.process_us_auto_buy()
+            except Exception:
+                active = current._active()
+                if active and active.log.get('auto_buy'):
+                    active.log['auto_check_error'] = True
+                print("미국주식 자동 매수 조회를 완료하지 못했습니다.", file=sys.stderr)
+            try:
+                current.kr_orders.process_deferred(excluded_kinds=current._unlinked_base_kinds())
             except Exception:
                 # Read failures leave the waiting orders intact. No order POST is retried.
                 print('자동 매수 상태를 확인하지 못했습니다. 다음 조회에서 다시 확인합니다.', file=sys.stderr)
 
+    def scoped_apps() -> tuple[WebApp, ...]:
+        if app.account_dispatch is None:
+            return ()
+        try:
+            return app.account_dispatch.apps()
+        except (ConfigError, OSError):
+            print("추가 계좌 저장소를 열지 못했습니다. 다음 조회에서 다시 확인합니다.", file=sys.stderr)
+            return ()
+
+    def watch_deferred():
+        while not stop_deferred.wait(10):
+            follow_orders(app)
+            for scoped_app in scoped_apps():
+                follow_orders(scoped_app)
+
+    def take_scoped_snapshot(scoped_app: WebApp) -> dict:
+        with scoped_app._lock:
+            data = scoped_app.overview()
+            if scoped_app.scope_profile.kind == "irp" and any(
+                row["kind"] == "irp" and row["configured"] for row in data["accounts"]
+            ):
+                scoped_app.execution_history("irp", refresh=True)
+            return data
+
+    def watch_scoped_history():
+        while not stop_deferred.is_set():
+            for scoped_app in scoped_apps():
+                if stop_deferred.is_set():
+                    return
+                try:
+                    connection = scoped_app.account_provider.account_connection(scoped_app.scope_profile.kind)
+                except ConfigError:
+                    print("추가 계좌 연결 정보를 확인하지 못했습니다.", file=sys.stderr)
+                    continue
+                if connection is not None:
+                    history_mod.DailyRecorder(
+                        scoped_app.history, lambda: take_scoped_snapshot(scoped_app),
+                        log=lambda message: console.print(f"[dim]{message}[/]"),
+                    ).check()
+            stop_deferred.wait(600)
+
     if not demo:
         app.restore_auto_execution()
+        if app.account_dispatch is not None:
+            try:
+                app.account_dispatch.restore()
+            except (ConfigError, OSError):
+                print("추가 계좌 주문 기록을 복구하지 못했습니다.", file=sys.stderr)
+            threading.Thread(target=watch_scoped_history, name='account-history', daemon=True).start()
         threading.Thread(target=watch_deferred, name='order-followup', daemon=True).start()
     server.RequestHandlerClass = make_handler(app)
     url = f"http://127.0.0.1:{actual}/"

@@ -592,6 +592,93 @@ test('first-connection demo lists accounts of the same type together with separa
   expect(unexpectedRequests).toEqual([]);
 });
 
+test('first-connection demo deletes only the selected unconnected draft', async ({ page, baseURL }) => {
+  const unexpectedRequests = await openDemo(page, baseURL, 'home');
+  const nav = page.getByRole('navigation', { name: '계좌 화면', exact: true });
+  const navHome = nav.locator('a[data-view="home"]');
+  const navUS = nav.locator('a[data-view="us"]');
+  const navDomestic = nav.locator('a[data-view="domestic"]');
+  const namedLink = name => nav.getByRole('link', { name: new RegExp(name) });
+  const card = name => page.locator('#home-accounts .home-account-card').filter({
+    has: page.getByRole('heading', { name, exact: true }),
+  });
+  const add = page.locator('#home-view').getByRole('button', { name: /계좌 추가$/ });
+  const addDialog = page.getByRole('dialog', { name: '계좌 추가', exact: true });
+  const deleteButton = page.getByRole('button', { name: '연결 전 계좌 삭제', exact: true });
+  const deleteDialog = page.getByRole('dialog', { name: '연결 전 계좌 삭제', exact: true });
+  const confirmDelete = deleteDialog.getByRole('button', { name: '삭제', exact: true });
+  const domesticForm = page.locator('#pension-connect');
+  const usForm = page.locator('#us-connect');
+  const activeName = '연결된 국내 계좌';
+  const draftName = '연결 대기 국내 계좌';
+  const newName = '새 국내 계좌';
+  const baseDraftName = '연결 대기 미국 계좌';
+
+  const addAccount = async (kind, name, form) => {
+    await add.click();
+    await addDialog.getByRole('combobox', { name: '계좌 유형', exact: true }).selectOption(kind);
+    await addDialog.getByRole('textbox', { name: '계좌 이름', exact: true }).fill(name);
+    await addDialog.getByRole('button', { name: '계좌 추가', exact: true }).click();
+    await expect(form).toBeVisible();
+    await expect(form.getByRole('textbox', { name: '계좌 이름', exact: true })).toHaveValue(name);
+  };
+
+  await page.goto('/demo.html?setup=1#home');
+  await expect(page.getByRole('button', { name: '연결 체험 다시 시작', exact: true })).toBeEnabled({ timeout: 45_000 });
+  await navDomestic.click();
+  await expect(domesticForm).toBeVisible();
+  await expect(deleteButton).toBeHidden();
+  await navHome.click();
+  await addAccount('domestic', activeName, domesticForm);
+  await expect(deleteButton).toBeVisible();
+  await domesticForm.locator('button[type="submit"]').click();
+  await expect(page.locator('#account-data')).toBeVisible();
+  await expect(deleteButton).toBeHidden();
+  await navHome.click();
+
+  await addAccount('domestic', draftName, domesticForm);
+  const draftUrl = page.url();
+  const draftAccountId = new URL(draftUrl).searchParams.get('account');
+  expect(draftAccountId).toBeTruthy();
+  await deleteButton.click();
+  await expect(deleteDialog).toContainText(draftName);
+  await deleteDialog.getByRole('button', { name: '취소', exact: true }).click();
+  await expect(deleteDialog).toBeHidden();
+  await expect(page).toHaveURL(draftUrl);
+  await expect(namedLink(draftName)).toBeVisible();
+  await deleteButton.click();
+  await confirmDelete.click();
+  await expect(page).toHaveURL(/[?]setup=1#home$/);
+  await expect(card(activeName)).toBeVisible();
+  await expect(card(draftName)).toHaveCount(0);
+  await expect(namedLink(draftName)).toHaveCount(0);
+  await page.reload();
+  await expect(card(activeName)).toBeVisible();
+  await expect(card(draftName)).toHaveCount(0);
+  await expect(namedLink(draftName)).toHaveCount(0);
+  await page.goto(draftUrl);
+  await expect(page).toHaveURL(/[?]setup=1#home$/);
+  await expect(card(activeName)).toBeVisible();
+
+  await addAccount('domestic', newName, domesticForm);
+  const replacementId = new URL(page.url()).searchParams.get('account');
+  expect(replacementId).toBeTruthy();
+  expect(replacementId).not.toBe(draftAccountId);
+  await expect(deleteButton).toBeVisible();
+  await navHome.click();
+  await addAccount('us', baseDraftName, usForm);
+  await expect(page).toHaveURL(/[?]setup=1#us$/);
+  await deleteButton.click();
+  await expect(deleteDialog).toContainText(baseDraftName);
+  await confirmDelete.click();
+  await expect(page).toHaveURL(/[?]setup=1#home$/);
+  await expect(navUS).toBeHidden();
+  await expect(card(baseDraftName)).toHaveCount(0);
+  await expect(card(activeName)).toBeVisible();
+  await expect(card(newName)).toBeVisible();
+  expect(unexpectedRequests).toEqual([]);
+});
+
 test('first-connection demo unlinks only the selected connected account', async ({ page, baseURL }) => {
   const unexpectedRequests = await openDemo(page, baseURL, 'us');
   const unlinkButton = page.getByRole('button', { name: '계좌 연결 해제', exact: true });
