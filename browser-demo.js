@@ -3,7 +3,10 @@
 (() => {
   const fetchAsset = window.fetch.bind(window);
   const pending = new Map();
-  const setupPreview = new URLSearchParams(location.search).get("setup") === "1";
+  const params = new URLSearchParams(location.search);
+  const reconnectPreview = params.get("reconnect") === "1";
+  const setupPreview = !reconnectPreview && params.get("setup") === "1";
+  const isolatedPreview = setupPreview || reconnectPreview;
   const previewProducts = { us: "01", domestic: "01", isa: "01", pension: "22", irp: "29" };
   const linkedInPreview = new Set();
   const resetKey = "balance.public-demo.reset";
@@ -11,8 +14,9 @@
   const token = document.querySelector('meta[name="rebalancer-token"]').content;
   const apiHeaders = { "Content-Type": "application/json", "X-Rebalancer-Token": token };
   const setupText = "실제 계좌 정보는 필요하지 않습니다. 입력된 예시 정보로 이 탭에서만 가상 계좌를 연결합니다.";
-  const readyText = setupPreview ? `최초 계좌 연결 체험 · ${setupText}`
-    : "공개 데모 · 가상 잔고와 시세로 체험하세요. 모의 주문은 이 탭에서만 처리되며 IRP는 비중을 비교할 수 있습니다.";
+  const readyText = reconnectPreview ? "API 키 재연결 체험 · 이 탭의 예시 키로 가상 계좌를 다시 연결하세요."
+    : setupPreview ? `최초 계좌 연결 체험 · ${setupText}`
+      : "공개 데모 · 가상 잔고와 시세로 체험하세요. 모의 주문은 이 탭에서만 처리되며 IRP는 비중을 비교할 수 있습니다.";
   let worker;
   let failed = false;
   let nextId = 0;
@@ -22,7 +26,7 @@
   let resetState = null;
 
   try {
-    if (!setupPreview) {
+    if (!isolatedPreview) {
       resetState = JSON.parse(sessionStorage.getItem(resetKey));
       sessionStorage.removeItem(resetKey);
     }
@@ -52,8 +56,18 @@
     });
   }
 
-  if (setupPreview) {
+  function fillSample(input, value) {
+    input.value = value;
+    input.readOnly = true;
+    if (input.type === "password") input.autocomplete = "new-password";
+  }
+
+  if (isolatedPreview) {
     window.browserDemoSetup = {
+      prepareReconnect(_kind, form) {
+        fillSample(form.querySelector("#reconnect-key"), "DEMO_RECONNECTED_APP_KEY");
+        fillSample(form.querySelector("#reconnect-secret"), "DEMO_RECONNECTED_APP_SECRET");
+      },
       prepareConnection(kind, form) {
         const sample = {
           account: `00000000-${previewProducts[kind]}`,
@@ -61,10 +75,7 @@
           secret: "DEMO_APP_SECRET",
         };
         for (const [name, value] of Object.entries(sample)) {
-          const input = form.querySelector(`#${form.id}-${name}`);
-          input.value = value;
-          input.readOnly = true;
-          if (input.type === "password") input.autocomplete = "new-password";
+          fillSample(form.querySelector(`#${form.id}-${name}`), value);
         }
         const environment = form.querySelector(`#${form.id}-env`);
         environment.value = "mock";
@@ -122,22 +133,30 @@
 
   async function previewRequest(path, options) {
     const method = options.method || "GET";
-    const match = /^\/api\/accounts\/([a-z]+)(\/connect)?$/.exec(path);
+    const match = /^\/api\/accounts\/([a-z]+)(?:\/(connect|connection|reconnect))?$/.exec(path);
     if (match && Object.hasOwn(previewProducts, match[1])) {
-      const [, kind, connect] = match;
-      if (method === "POST" && connect) {
-        // The example form is entirely local. Do not inspect, forward or persist its payload.
+      const [, kind, action] = match;
+      const linked = reconnectPreview || linkedInPreview.has(kind);
+      // Never forward credential payloads from either preview to the worker.
+      if (method === "POST" && action === "connect") {
+        if (linked) return jsonResponse({ error: "이미 연결된 가상 계좌입니다." }, 409);
         linkedInPreview.add(kind);
         return jsonResponse({ account: "데모 계좌" });
       }
-      if (method === "GET" && !connect && !linkedInPreview.has(kind)) {
-        return jsonResponse(unlinkedPreview(kind));
+      if (method === "POST" && action === "reconnect") {
+        if (!linked) return jsonResponse({ error: "가상 계좌를 먼저 연결하세요." }, 409);
+        return jsonResponse({ account: "데모 계좌" });
       }
+      if (method === "GET" && action === "connection") {
+        return jsonResponse({ can_reconnect: linked, account: linked ? "데모 계좌" : null, shared_with: null });
+      }
+      if (method === "GET" && !action && !linked) return jsonResponse(unlinkedPreview(kind));
     }
-    if (method === "GET" && path === "/api/status" && !linkedInPreview.has("us")) {
+    if (setupPreview && method === "GET" && path === "/api/status" && !linkedInPreview.has("us")) {
       return jsonResponse({ setup_error: setupText, can_connect: true });
     }
-    if (method === "GET" && path === "/api/overview" && linkedInPreview.size < Object.keys(previewProducts).length) {
+    if (setupPreview && method === "GET" && path === "/api/overview"
+        && linkedInPreview.size < Object.keys(previewProducts).length) {
       const response = await demoRequest(path, options);
       return response.ok ? jsonResponse(previewOverview(await response.json())) : response;
     }
@@ -198,20 +217,23 @@
 
   document.addEventListener("DOMContentLoaded", () => {
     const reset = document.getElementById("browser-demo-reset");
-    const setupLink = document.getElementById("browser-demo-setup-link");
-    if (setupLink) {
-      const updateSetupLink = () => {
+    function bindPreviewLink(kind, active) {
+      const link = document.getElementById(`browser-demo-${kind}-link`);
+      const updateHref = () => {
         const target = new URL(location.href);
-        if (setupPreview) target.searchParams.delete("setup");
-        else target.searchParams.set("setup", "1");
-        setupLink.href = target.href;
+        target.searchParams.delete("setup");
+        target.searchParams.delete("reconnect");
+        if (!active) target.searchParams.set(kind, "1");
+        link.href = target.href;
       };
-      setupLink.textContent = setupPreview ? "일반 데모로 돌아가기" : "최초 계좌 연결 체험";
-      updateSetupLink();
-      window.addEventListener("hashchange", updateSetupLink);
+      if (active) link.textContent = "일반 데모로 돌아가기";
+      updateHref();
+      window.addEventListener("hashchange", updateHref);
     }
-    if (setupPreview) {
-      reset.textContent = "연결 체험 다시 시작";
+    bindPreviewLink("setup", setupPreview);
+    bindPreviewLink("reconnect", reconnectPreview);
+    if (isolatedPreview) {
+      reset.textContent = reconnectPreview ? "재연결 체험 다시 시작" : "연결 체험 다시 시작";
       reset.addEventListener("click", () => {
         document.body.dataset.browserDemoReset = "true";
         location.reload();
@@ -267,7 +289,7 @@
     finishStartup(false);
   }
 
-  const preferences = setupPreview || resetState?.scope === "defaults"
+  const preferences = isolatedPreview || resetState?.scope === "defaults"
     ? null : resetState?.preferences ?? readSavedUsPreferences();
   const restore = startup.then(async ready => {
     if (!ready || !preferences) return ready;
@@ -310,7 +332,7 @@
   window.fetch = (input, options = {}) => {
     if (typeof input !== "string" || !input.startsWith("/api/")) return fetchAsset(input, options);
     return restore.then(async () => {
-      if (setupPreview) return failed ? unavailable() : previewRequest(input, options);
+      if (isolatedPreview) return failed ? unavailable() : previewRequest(input, options);
       const response = await demoRequest(input, options);
       if (input === "/api/preferences" && options.method === "POST" && response.ok) {
         await rememberUsPreferences(response);

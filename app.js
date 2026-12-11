@@ -2,6 +2,7 @@
 
 // 서버가 화면을 열 때마다 새로 만든 토큰. API 를 부를 때 꼭 같이 보냅니다.
 const TOKEN = document.querySelector('meta[name="rebalancer-token"]').content;
+const LOGIN_ENABLED = document.querySelector('meta[name="login-enabled"]')?.content === "true";
 const WAIT_SECONDS = 60; // 매도 체결을 기다릴 시간
 const POLL_MS = 3000;
 
@@ -22,6 +23,7 @@ const state = {
   status: null,
   plan: null,
   planAt: 0,
+  planRequest: 0,
   busy: false, // 주문 진행 중
   loading: false,
   execId: null,
@@ -35,6 +37,9 @@ const state = {
   accounts: {},
   accountRequest: 0,
   accountReady: {},
+  connectionInfo: null,
+  connectionRequest: 0,
+  reconnecting: false,
   home: null,
   homeAt: 0,
   homeLoading: false,
@@ -155,8 +160,14 @@ function setViewFromHash() {
   const usAnchors = ["us", "plan-editor", "comparison", "order-plan", "open-orders", "exec"];
   const view = hash === "main-content" ? state.view
     : Object.hasOwn(accountTitles, hash) ? hash : usAnchors.includes(hash) ? "us" : "home";
-  if (view !== state.view && state.view !== "home") clearAccountConnection(state.view);
+  const switched = view !== state.view;
+  if (switched) {
+    if (state.view !== "home") clearAccountConnection(state.view);
+    dismissReconnect();
+    showReconnectNotice("");
+  }
   state.view = view;
+  if (switched) loadReconnectInfo(view);
   if ($("irp-planner")) $("irp-planner").hidden = true;
   document.body.dataset.view = view;
   $("home-view").hidden = view !== "home";
@@ -465,6 +476,130 @@ function accountError(message) {
 
 const connectionFormId = kind => kind === "us" ? "us-connect" : "pension-connect";
 const connectionAction = kind => `${homeTitles[kind] || ""} 계좌 연결`.trim();
+const reconnectButtonIds = ["us-reconnect-open", "account-reconnect-open"];
+
+function showReconnectNotice(message) {
+  const notice = $("reconnect-notice");
+  notice.textContent = message;
+  notice.hidden = !message;
+}
+
+function updateReconnectActions() {
+  const info = state.connectionInfo;
+  const visible = info?.kind === state.view && info.can_reconnect;
+  $("us-reconnect-open").hidden = !visible || state.view !== "us";
+  $("account-reconnect-open").hidden = !visible || state.view === "us";
+  $("us-reconnect-open").disabled = state.reconnecting || state.busy || state.loading || Boolean(state.execId);
+  $("account-reconnect-open").disabled = state.reconnecting;
+}
+
+async function loadReconnectInfo(kind) {
+  const request = ++state.connectionRequest;
+  state.connectionInfo = null;
+  updateReconnectActions();
+  if (kind === "home" || (!LOGIN_ENABLED && !window.browserDemoSetup)) return;
+  try {
+    const info = await api("GET", `/api/accounts/${kind}/connection`);
+    if (request !== state.connectionRequest || state.view !== kind) return;
+    state.connectionInfo = { ...info, kind };
+    updateReconnectActions();
+    if (info.account && !info.can_reconnect && info.reconnect_reason) showReconnectNotice(info.reconnect_reason);
+  } catch (_) {
+    // This control can be unavailable independently of the balance request.
+  }
+}
+
+function clearReconnectFields() {
+  $("reconnect-key").value = "";
+  $("reconnect-secret").value = "";
+}
+
+function dismissReconnect() {
+  clearReconnectFields();
+  if ($("reconnect-dialog").open) $("reconnect-dialog").close();
+}
+
+function openReconnect(event) {
+  const info = state.connectionInfo;
+  if (event.currentTarget.disabled || !info?.can_reconnect || info.kind !== state.view) return;
+  const form = $("account-reconnect");
+  clearReconnectFields();
+  $("reconnect-error").hidden = true;
+  $("reconnect-error").textContent = "";
+  $("reconnect-account").textContent = [homeTitles[info.kind], info.account].filter(Boolean).join(" · ");
+  const shared = homeTitles[info.shared_with];
+  $("reconnect-shared").textContent = shared ? `${shared}도 같은 API 키를 사용합니다.` : "";
+  $("reconnect-shared").hidden = !shared;
+  window.browserDemoSetup?.prepareReconnect?.(info.kind, form);
+  $("reconnect-dialog").showModal();
+  $("reconnect-key").focus();
+}
+
+function invalidateReconnectedAccounts(info) {
+  const affected = [info.kind, info.shared_with].filter(Boolean);
+  state.homeAt = 0;
+  for (const kind of affected) {
+    delete state.accounts[kind];
+    delete state.accountReady[kind];
+  }
+  if (affected.includes("us")) {
+    state.usStarted = false;
+    state.planRequest++;
+    state.plan = null;
+    state.planAt = 0;
+    state.dirty = true;
+    state.loading = false;
+    $("plan-view").hidden = true;
+    updateActionBar();
+  }
+  return affected.includes(state.view);
+}
+
+async function reconnectAccount(event) {
+  event.preventDefault();
+  const info = state.connectionInfo;
+  if (!$("reconnect-dialog").open || !info?.can_reconnect || info.kind !== state.view || state.reconnecting) return;
+  const button = $(info.kind === "us" ? "us-reconnect-open" : "account-reconnect-open");
+  if (button.disabled) return;
+  const form = $("account-reconnect");
+  const error = $("reconnect-error");
+  const submit = $("reconnect-submit");
+  const data = { app_key: $("reconnect-key").value, app_secret: $("reconnect-secret").value };
+  state.reconnecting = true;
+  updateReconnectActions();
+  clearReconnectFields();
+  error.hidden = true;
+  submit.disabled = $("reconnect-cancel").disabled = true;
+  submit.textContent = window.browserDemoSetup ? "가상 키 확인 중…" : "새 키 확인 중…";
+  try {
+    await api("POST", `/api/accounts/${info.kind}/reconnect`, data);
+  } catch (e) {
+    if (state.view === info.kind && $("reconnect-dialog").open) {
+      error.textContent = e.message;
+      error.hidden = false;
+      window.browserDemoSetup?.prepareReconnect?.(info.kind, form);
+      $("reconnect-key").focus();
+    }
+    return;
+  } finally {
+    state.reconnecting = false;
+    submit.disabled = $("reconnect-cancel").disabled = false;
+    submit.textContent = "새 키 확인하고 연결";
+    updateReconnectActions();
+  }
+
+  dismissReconnect();
+  if (!invalidateReconnectedAccounts(info)) return;
+  const view = state.view;
+  showReconnectNotice("API 키를 다시 연결했습니다.");
+  if (view === "us") {
+    state.usStarted = true;
+    await boot();
+  } else {
+    window.krOrderUI?.invalidate();
+    await loadAccount(view, true);
+  }
+}
 
 function clearAccountConnection(kind) {
   const prefix = connectionFormId(kind);
@@ -512,6 +647,7 @@ async function connectAccount(event, kind) {
     else delete state.accounts[kind];
     if (state.view === kind) {
       clearAccountConnection(kind);
+      loadReconnectInfo(kind);
       if (kind === "us") {
         state.usStarted = true;
         await boot();
@@ -1025,6 +1161,7 @@ async function loadPlan() {
   let draft;
   try { draft = draftPreferences(); } catch (e) { updateEditor(e.message); return; }
   state.loading = true;
+  const request = ++state.planRequest;
   updateEditor("잔고와 시세로 다시 비교하는 중…");
   updateActionBar();
   showAlert(null);
@@ -1034,6 +1171,7 @@ async function loadPlan() {
   btn.textContent = "계산 중…";
   try {
     const p = await api("POST", "/api/plan", { no_sell: $("no-sell").checked, ...draft });
+    if (request !== state.planRequest) return;
     state.plan = p;
     state.dirty = false;
     state.planAt = Date.now();
@@ -1041,16 +1179,19 @@ async function loadPlan() {
     renderHeader(p.env, p.account, p.market_note);
     renderPlan(p);
   } catch (e) {
+    if (request !== state.planRequest) return;
     state.planAt = 0;
     showAlert(e.message);
     if (e.data?.execution) restoreExecution(e.data.execution);
   } finally {
-    state.loading = false;
-    setLoading(null);
-    btn.disabled = state.busy;
-    btn.textContent = "다시 계산";
-    updateEditor();
-    updateActionBar();
+    if (request === state.planRequest) {
+      state.loading = false;
+      setLoading(null);
+      btn.disabled = state.busy;
+      btn.textContent = "다시 계산";
+      updateEditor();
+      updateActionBar();
+    }
   }
 }
 
@@ -1240,6 +1381,7 @@ function planAgeSeconds() {
 }
 
 function updateActionBar() {
+  updateReconnectActions();
   const p = state.plan;
   const bar = $("action-bar");
   const btn = $("execute");
@@ -2035,11 +2177,12 @@ function closeExecution() {
 // ---------------------------------------------------------------- 이벤트
 
 window.addEventListener("hashchange", setViewFromHash);
-$("logout").hidden = document.querySelector('meta[name="login-enabled"]')?.content !== "true";
+$("logout").hidden = !LOGIN_ENABLED;
 $("logout").addEventListener("click", async () => {
   const button = $("logout");
   clearAccountConnection("us");
   clearAccountConnection("domestic");
+  dismissReconnect();
   button.disabled = true;
   try {
     await api("POST", "/auth/logout", {});
@@ -2055,6 +2198,16 @@ document.addEventListener("kr-order-updated", event => {
 });
 $("pension-connect").addEventListener("submit", event => connectAccount(event, state.view));
 $("us-connect").addEventListener("submit", event => connectAccount(event, "us"));
+for (const id of reconnectButtonIds) $(id).addEventListener("click", openReconnect);
+$("account-reconnect").addEventListener("submit", reconnectAccount);
+$("reconnect-cancel").addEventListener("click", dismissReconnect);
+$("reconnect-dialog").addEventListener("cancel", event => {
+  if (state.reconnecting) event.preventDefault();
+  else clearReconnectFields();
+});
+$("reconnect-dialog").addEventListener("close", () => {
+  if (!$("reconnect-dialog").open) clearReconnectFields();
+});
 $("home-refresh").addEventListener("click", () => loadHome(true));
 $("home-display-krw").addEventListener("click", () => selectHomeCurrency("KRW"));
 $("home-display-usd").addEventListener("click", () => selectHomeCurrency("USD"));
