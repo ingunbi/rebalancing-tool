@@ -161,6 +161,11 @@ function setViewFromHash() {
   const usAnchors = ["us", "plan-editor", "comparison", "order-plan", "open-orders", "exec"];
   const view = hash === "main-content" ? state.view
     : Object.hasOwn(accountTitles, hash) ? hash : usAnchors.includes(hash) ? "us" : "home";
+  const setup = window.browserDemoSetup;
+  if (!setup?.activeAccountId && setup?.isBaseAccountRemoved?.(view)) {
+    location.replace("#home");
+    return;
+  }
   const switched = view !== state.view;
   if (switched) {
     if (state.view === "us" && state.status?.can_connect && !$("us-connect").hidden) state.usStarted = false;
@@ -169,11 +174,12 @@ function setViewFromHash() {
     dismissReconnect();
     showReconnectNotice("");
     showAccountNameNotice("");
-    for (const id of ["account-name-dialog", "account-add-dialog"]) {
+    for (const id of ["account-name-dialog", "account-add-dialog", "account-unlink-dialog"]) {
       if ($(id).open) $(id).close();
     }
   }
   state.view = view;
+  renderAccountUnlinkActions();
   if (switched) loadReconnectInfo(view);
   if ($("irp-planner")) $("irp-planner").hidden = true;
   document.body.dataset.view = view;
@@ -261,9 +267,12 @@ function setNavAccountName(element, name, custom) {
 
 function renderAdditionalAccountNav() {
   const setup = window.browserDemoSetup;
-  const accounts = setup?.listAdditionalAccounts?.() || [];
-  if (!accounts.length) return;
+  if (!setup?.listAdditionalAccounts) return;
+  const accounts = setup.listAdditionalAccounts();
   const nav = document.querySelector(".side-nav");
+  for (const link of nav.querySelectorAll(".nav-link[data-view]")) {
+    link.hidden = setup.isBaseAccountRemoved(link.dataset.view);
+  }
   const existing = new Map([...nav.querySelectorAll("[data-account-id]")].map(link => [link.dataset.accountId, link]));
   let inserted = false;
   for (const account of accounts) {
@@ -274,6 +283,7 @@ function renderAdditionalAccountNav() {
       link = original.cloneNode(true);
       link.removeAttribute("data-view");
       link.removeAttribute("aria-current");
+      link.hidden = false;
       link.querySelector(".nav-grip")?.remove();
       link.dataset.accountId = account.id;
       link.dataset.accountKind = account.kind;
@@ -353,8 +363,11 @@ async function submitAccountName(event) {
 
 function availableAccountTypes() {
   if (!LOGIN_ENABLED && !window.browserDemoSetup) return [];
-  const accounts = state.home?.accounts || [];
-  if (window.browserDemoSetup?.addAdditionalAccount) return accounts;
+  if (!state.home) return [];
+  const accounts = state.home.accounts || [];
+  if (window.browserDemoSetup?.addAdditionalAccount) {
+    return Object.keys(homeTitles).map(kind => accounts.find(account => account.kind === kind) || { kind, configured: true });
+  }
   return accounts.filter(account => !account.configured && savedAccountName(account.kind) === undefined);
 }
 
@@ -399,6 +412,40 @@ async function submitAccountAdd(event) {
     button.disabled = $("account-add-cancel").disabled = false;
   }
 }
+
+function renderAccountUnlinkActions() {
+  const linked = window.browserDemoSetup?.isLinkedAccount?.(state.view);
+  const us = state.view === "us";
+  $("us-unlink-open").hidden = !linked || !us;
+  $("account-unlink-open").hidden = !linked || us;
+  $("us-unlink-open").disabled = $("account-unlink-open").disabled = Boolean(state.busy || state.execId || state.loading);
+}
+
+function openAccountUnlink() {
+  if (!window.browserDemoSetup?.isLinkedAccount?.(state.view) || state.busy || state.execId || state.loading) return;
+  const dialog = $("account-unlink-dialog");
+  dialog.dataset.kind = state.view;
+  $("account-unlink-summary").textContent = `‘${accountDisplayName(state.view)}’ 계좌 연결을 해제할까요?`;
+  $("account-unlink-error").hidden = true;
+  dialog.showModal();
+}
+
+function submitAccountUnlink(event) {
+  event.preventDefault();
+  const dialog = $("account-unlink-dialog");
+  const kind = dialog.dataset.kind;
+  const setup = window.browserDemoSetup;
+  if (!dialog.open || kind !== state.view || !setup?.isLinkedAccount?.(kind) || state.busy || state.execId || state.loading) return;
+  try {
+    history.replaceState(null, "", setup.removeLinkedAccount(kind));
+    location.reload();
+  } catch (e) {
+    const error = $("account-unlink-error");
+    error.textContent = e.message;
+    error.hidden = false;
+  }
+}
+
 const homeSymbols = { us: "US", domestic: "KR", pension: "연금", irp: "IRP", isa: "ISA" };
 const homeStatus = { ok: "조회 완료", partial: "일부 조회", error: "조회 실패", unconfigured: "연결 전" };
 const homeAmount = (value, currency) => value == null || value === "" || !Number.isFinite(Number(value))
@@ -1646,6 +1693,7 @@ function planAgeSeconds() {
 }
 
 function updateActionBar() {
+  renderAccountUnlinkActions();
   updateReconnectActions();
   const p = state.plan;
   const bar = $("action-bar");
@@ -2481,6 +2529,10 @@ $("account-add-cancel").addEventListener("click", () => $("account-add-dialog").
 $("account-add-dialog").addEventListener("cancel", event => {
   if ($("account-add-submit").disabled) event.preventDefault();
 });
+$("us-unlink-open").addEventListener("click", openAccountUnlink);
+$("account-unlink-open").addEventListener("click", openAccountUnlink);
+$("account-unlink-form").addEventListener("submit", submitAccountUnlink);
+$("account-unlink-cancel").addEventListener("click", () => $("account-unlink-dialog").close());
 $("reconnect-cancel").addEventListener("click", dismissReconnect);
 $("reconnect-dialog").addEventListener("cancel", event => {
   if (state.reconnecting) event.preventDefault();

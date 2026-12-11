@@ -12,13 +12,13 @@
   <link rel="stylesheet" href="./app.css?v=6839c5ee9a49">
   <script src="./isa-targets.js?v=2a2703cac150" defer></script>
   <script src="./shared-settings.js?v=589d06407507" defer></script>
-  <script src="./nav-order.js?v=81655f8a43dd" defer></script>
+  <script src="./nav-order.js?v=0982d456f170" defer></script>
   <script src="./irp.js?v=a88ec67c2119" defer></script>
   <script src="./kr-orders.js?v=c198e75d71d8" defer></script>
-  <script src="./app.js?v=8297e385d536" defer></script>
+  <script src="./app.js?v=385cdc6e989e" defer></script>
   <script src="./account-performance.js?v=9e4daceb6bb1" defer></script>
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; worker-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
-  <script src="./browser-demo.js?v=45c0ff374df6"></script>
+  <script src="./browser-demo.js?v=79e615a67a96"></script>
 </head>
 <body data-view="home">
   <a class="skip-link" href="#main-content">본문으로 바로 가기</a>
@@ -137,6 +137,7 @@
         <div class="toolbar-actions">
           <button id="us-account-name-open" class="btn" type="button" aria-haspopup="dialog">계좌 이름 수정</button>
           <button id="us-reconnect-open" class="btn" type="button" aria-haspopup="dialog" hidden>API 키 다시 연결</button>
+          <button id="us-unlink-open" class="btn" type="button" aria-haspopup="dialog" hidden>계좌 연결 해제</button>
           <button id="refresh" class="btn" type="button">다시 계산</button>
         </div>
       </header>
@@ -437,6 +438,7 @@
           <span id="account-capability" class="view-only-badge"></span>
           <button id="account-name-open" class="btn" type="button" aria-haspopup="dialog">계좌 이름 수정</button>
           <button id="account-reconnect-open" class="btn" type="button" aria-haspopup="dialog" hidden>API 키 다시 연결</button>
+          <button id="account-unlink-open" class="btn" type="button" aria-haspopup="dialog" hidden>계좌 연결 해제</button>
           <button id="account-refresh" class="btn" type="button">다시 계산</button>
         </div>
       </header>
@@ -767,6 +769,19 @@
       <div class="modal-actions">
         <button id="account-add-cancel" class="btn" type="button">취소</button>
         <button id="account-add-submit" class="btn primary" type="submit">계좌 추가</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="account-unlink-dialog" aria-labelledby="account-unlink-title" aria-describedby="account-unlink-summary">
+    <form id="account-unlink-form" class="modal" method="dialog">
+      <h2 id="account-unlink-title">계좌 연결 해제</h2>
+      <p id="account-unlink-summary" class="confirm-summary"></p>
+      <p>계좌가 홈과 왼쪽 메뉴에서 사라집니다. 저장한 종목과 비중은 이 데모 탭에 보관됩니다.</p>
+      <p id="account-unlink-error" class="callout danger" role="alert" hidden></p>
+      <div class="modal-actions">
+        <button id="account-unlink-cancel" class="btn" type="button" autofocus>취소</button>
+        <button class="btn danger" type="submit">연결 해제</button>
       </div>
     </form>
   </dialog>

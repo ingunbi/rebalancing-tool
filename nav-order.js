@@ -4,7 +4,7 @@
   if (!nav) return;
   const key = 'balance.navigation-order.v1';
   const setup = window.browserDemoSetup;
-  const items = () => [...nav.querySelectorAll('.nav-link[data-view], .nav-link[data-account-id][data-account-kind]')];
+  const items = () => [...nav.querySelectorAll('.nav-link:is([data-view], [data-account-id][data-account-kind]):not([hidden])')];
   const itemId = item => item.dataset.accountId ? `account:${item.dataset.accountId}`
     : item.dataset.view || item.dataset.kind || item.getAttribute('href')?.slice(1);
   const accountKind = link => link.dataset.accountKind || link.dataset.view;
