@@ -1,5 +1,5 @@
 """원화 IRP·ISA 비교 전용 계산. 주문 객체·주문 ID를 생성하지 않습니다."""
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP
 import re
 from .config import ConfigError
 from .domestic import settlement_cash
@@ -34,9 +34,10 @@ def validate(data):
     if sum(t['weight'] for t in targets) > 100:
         raise ConfigError('목표 비중 합계는 100% 이하여야 합니다.')
     mode = data.get('cash_mode', 'deposit')
-    if mode not in ('deposit', 'amount', 'simulation'):
+    if mode not in ('deposit', 'amount', 'percent', 'simulation'):
         raise ConfigError('현금 사용 방식을 확인하세요.')
-    cash = number(data.get('cash', 0), '사용할 현금')
+    cash = (number(data.get('cash', 0), '사용 비율', Decimal(100)) if mode == 'percent'
+            else number(data.get('cash', 0), '사용할 현금'))
     fee = number(data.get('fee_pct', '0.02'), '예상 비용률', Decimal(1)) / 100
     return targets, mode, cash, fee
 
@@ -56,6 +57,28 @@ def no_sell_from(data):
     if not isinstance(value, bool):
         raise ConfigError('매도 없이 매수만 설정을 확인하세요.')
     return value
+
+
+def plan_options_from(data):
+    band_pp = number(data.get('band_pp', 0), '허용 비중 오차', Decimal(100))
+    min_trade = number(data.get('min_trade', 0), '최소 거래금액')
+    if min_trade != min_trade.to_integral_value():
+        raise ConfigError('최소 거래금액은 1원 단위로 입력하세요.')
+    unmanaged = data.get('unmanaged')
+    if unmanaged not in (None, 'ignore', 'sell'):
+        raise ConfigError('목표 외 보유 종목 처리 방식을 확인하세요.')
+    return {'band_pp': band_pp, 'min_trade': min_trade, 'unmanaged': unmanaged}
+
+
+def plan_targets(snapshot, targets, unmanaged=None):
+    symbols = {target['symbol'] for target in targets}
+    outside = [p for p in snapshot['holdings'] if p['symbol'] not in symbols]
+    if outside and unmanaged is None:
+        raise ConfigError('모든 보유 종목을 포함하세요. 정리할 종목은 목표 비중을 0%로 입력하세요.')
+    if unmanaged == 'sell':
+        return targets + [{'symbol': p['symbol'], 'name': p.get('name') or p['symbol'], 'weight': Decimal(0)}
+                          for p in outside]
+    return targets
 
 
 def fit_buys(rows, requested, budget, fee, total):
@@ -88,15 +111,14 @@ def fit_buys(rows, requested, budget, fee, total):
 
 
 def compare(snapshot, targets, mode, cash, fee, quotes, *, preview=False, buying_power=None,
-            buy_limit=None, no_sell=False):
+            buy_limit=None, no_sell=False, band_pp=0, min_trade=0, unmanaged=None):
     if not snapshot.get('configured'):
         raise ConfigError('계좌를 먼저 연결하세요.')
     positions = {p['symbol']: p for p in snapshot['holdings']}
-    symbols = {t['symbol'] for t in targets}
-    if set(positions) - symbols:
-        raise ConfigError('모든 보유 종목을 포함하세요. 정리할 종목은 목표 비중을 0%로 입력하세요.')
+    targets = plan_targets(snapshot, targets, unmanaged)
+    ignored_symbols = sorted(set(positions) - {t['symbol'] for t in targets})
     zero_limit = buy_limit == 0
-    sale_proceeds_only = not no_sell and (zero_limit or (mode == 'amount' and cash == 0))
+    sale_proceeds_only = not no_sell and (zero_limit or (mode in ('amount', 'percent') and cash == 0))
     if sale_proceeds_only and zero_limit:
         buy_limit = None
         cash = Decimal(0)
@@ -107,12 +129,15 @@ def compare(snapshot, targets, mode, cash, fee, quotes, *, preview=False, buying
         settled_cash = number(settled_cash, 'D+2 정산예수금')
         if mode == 'deposit' and not sale_proceeds_only:
             cash = settled_cash
+        elif mode == 'percent':
+            cash = (settled_cash * cash / 100).to_integral_value(rounding=ROUND_DOWN)
         if cash > settled_cash:
             raise ConfigError('지정 금액이 D+2 정산예수금보다 큽니다. 입금 예정 금액은 가정 금액으로 비교하세요.')
     rows = []
     for t in targets:
         code = t['symbol']
-        price = number(quotes[code]['price'], '현재가')
+        quote = quotes.get(code, {})
+        price = number(quote.get('price'), '현재가')
         if price <= 0:
             raise ConfigError(f'{code} 현재가를 확인할 수 없습니다.')
         qty = number(positions.get(code, {}).get('qty', 0), '보유 수량')
@@ -126,7 +151,17 @@ def compare(snapshot, targets, mode, cash, fee, quotes, *, preview=False, buying
         # 미국주식과 같이 가장 가까운 정수 주로 맞춥니다. 내림하면 매도는 늘고 매수는 줄어 매도대금이 남습니다.
         r['target_qty'] = int((total * r['weight'] / 100 / r['price']).to_integral_value(rounding=ROUND_HALF_UP))
         trade_qty = r['target_qty'] - r['qty']
-        r['trade_qty'] = max(0, trade_qty) if no_sell else trade_qty
+        r['current_pct'] = r['qty']*r['price']/total*100
+        if trade_qty and abs(r['current_pct'] - r['weight']) < band_pp:
+            trade_qty = 0
+            r['note'] = '허용 비중 오차 이내'
+        if trade_qty < 0 and no_sell:
+            trade_qty = 0
+            r['note'] = '매도 없이 매수만'
+        if trade_qty and abs(trade_qty) * r['price'] < min_trade:
+            trade_qty = 0
+            r['note'] = '최소 거래금액 미만'
+        r['trade_qty'] = trade_qty
     sells = sum(-r['trade_qty'] * r['price'] for r in rows if r['trade_qty'] < 0)
     budget = cash + sells * (1-fee)
     capacities = buying_power or {}
@@ -156,13 +191,13 @@ def compare(snapshot, targets, mode, cash, fee, quotes, *, preview=False, buying
     after_cash = cash+sells-buys-fees
     after_total = total-fees
     for r in rows:
-        r['current_pct'] = r['qty']*r['price']/total*100
         r['after_qty'] = r['qty']+r['trade_qty']
         r['after_pct'] = r['after_qty']*r['price']/after_total*100 if after_total else Decimal(0)
         r['amount'] = abs(r['trade_qty'])*r['price']
     def serialize(r):
         return {k: str(v) if isinstance(v, Decimal) else v for k,v in r.items()}
     return {'read_only': True, 'simulation': mode == 'simulation', 'as_of': snapshot['as_of'], 'no_sell': no_sell,
+            'ignored_symbols': ignored_symbols,
             'rows': [serialize(r) for r in rows], 'adjusted': adjusted,
             'buy_limit': str(buy_limit) if buy_limit is not None else None,
             'sale_proceeds_only': sale_proceeds_only,

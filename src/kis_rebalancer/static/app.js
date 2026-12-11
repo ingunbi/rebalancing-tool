@@ -137,12 +137,24 @@ const accountDescriptions = {
   isa: "한국투자증권 ISA 계좌의 국내주식·ETF 잔고를 확인하세요.",
 };
 
+function renderAccountCapability(kind, readOnly) {
+  const canOrder = siteOrderKinds.has(kind) && !readOnly;
+  $("account-capability").textContent = canOrder ? "사이트 지정가 주문" : "사이트에서 리밸런싱 비교";
+  if (canOrder) {
+    $("account-notice").textContent = "목표 비중을 비교한 뒤 아래에서 지정가 주문을 준비할 수 있습니다.";
+  } else {
+    $("account-notice").textContent = kind === "irp"
+      ? "한투 Open API는 IRP 주문을 지원하지 않습니다. 리밸런싱을 비교한 뒤 한투 앱에서 매매하세요."
+      : "리밸런싱을 비교한 뒤 한투 앱에서 매매하세요.";
+  }
+}
+
 function setViewFromHash() {
   const hash = location.hash.slice(1);
   const usAnchors = ["us", "plan-editor", "comparison", "order-plan", "open-orders", "exec"];
   const view = hash === "main-content" ? state.view
     : Object.hasOwn(accountTitles, hash) ? hash : usAnchors.includes(hash) ? "us" : "home";
-  if (state.view === "pension" && view !== "pension") clearPensionConnection();
+  if (view !== state.view && state.view !== "home") clearAccountConnection(state.view);
   state.view = view;
   if ($("irp-planner")) $("irp-planner").hidden = true;
   document.body.dataset.view = view;
@@ -170,11 +182,8 @@ function setViewFromHash() {
     $("account").textContent = "";
     $("account-title").textContent = `${accountTitles[view]} 리밸런싱`;
     $("account-description").textContent = accountDescriptions[view];
-    const canOrder = siteOrderKinds.has(view);
-    $("account-capability").textContent = canOrder ? "사이트 지정가 주문" : "사이트에서 리밸런싱 비교";
-    $("account-notice").textContent = canOrder
-      ? "목표 비중을 비교한 뒤 아래에서 지정가 주문을 준비할 수 있습니다."
-      : "한투 Open API는 IRP 주문을 지원하지 않습니다. 리밸런싱을 비교한 뒤 한투 앱에서 매매하세요.";
+    renderAccountCapability(view, state.accounts[view]?.read_only);
+    $("pension-connect").hidden = true;
     // 새로고침 버튼은 연결된 계좌를 확인한 뒤 renderAccount에서 표시합니다.
     $("account-refresh").hidden = !state.accounts[view]?.configured;
     loadAccount(view);
@@ -451,38 +460,64 @@ function accountError(message) {
   $("account-error").hidden = !message;
 }
 
-function clearPensionConnection() {
-  for (const field of ["account", "key", "secret"]) $("pension-connect-" + field).value = "";
-  $("pension-connect-error").hidden = true;
-  $("pension-connect-error").textContent = "";
+const connectionFormId = kind => kind === "us" ? "us-connect" : "pension-connect";
+const connectionAction = kind => `${homeTitles[kind] || ""} 계좌 연결`.trim();
+
+function clearAccountConnection(kind) {
+  const prefix = connectionFormId(kind);
+  for (const field of ["account", "key", "secret"]) $(`${prefix}-${field}`).value = "";
+  $(`${prefix}-error`).hidden = true;
+  $(`${prefix}-error`).textContent = "";
 }
 
-async function connectPension(event) {
+function showAccountConnection(kind, enabled) {
+  const prefix = connectionFormId(kind);
+  $(prefix).hidden = !enabled;
+  if (!enabled || kind === "us") return;
+  const products = {domestic: "01", pension: "22", irp: "29"};
+  const account = $(`${prefix}-account`);
+  account.setAttribute("pattern", `[0-9]{8}\\-?${products[kind] || "[0-9]{2}"}`);
+  account.placeholder = `12345678-${products[kind] || "01"}`;
+  $("pension-connect-env-field").hidden = kind !== "domestic";
+  $(`${prefix}-submit`).textContent = connectionAction(kind);
+}
+
+async function connectAccount(event, kind) {
   event.preventDefault();
-  const button = $("pension-connect-submit");
-  if (state.view !== "pension" || $("pension-connect").hidden || button.disabled) return;
-  const error = $("pension-connect-error");
+  const prefix = connectionFormId(kind);
+  const button = $(`${prefix}-submit`);
+  if (state.view !== kind || $(prefix).hidden || button.disabled) return;
+  const error = $(`${prefix}-error`);
+  const data = {
+    account: $(`${prefix}-account`).value,
+    app_key: $(`${prefix}-key`).value,
+    app_secret: $(`${prefix}-secret`).value,
+  };
+  if (kind === "us" || kind === "domestic") data.env = $(`${prefix}-env`).value;
+  $(`${prefix}-key`).value = $(`${prefix}-secret`).value = "";
   error.hidden = true;
   button.disabled = true;
   button.textContent = "한투 계좌 확인 중…";
   try {
-    await api("POST", "/api/accounts/pension/connect", {
-      account: $("pension-connect-account").value,
-      app_key: $("pension-connect-key").value,
-      app_secret: $("pension-connect-secret").value,
-    });
-    clearPensionConnection();
-    delete state.accounts.pension;
+    await api("POST", `/api/accounts/${kind}/connect`, data);
     state.homeAt = 0;
-    if (state.view === "pension") await loadAccount("pension", true);
+    if (kind === "us") state.usStarted = false;
+    else delete state.accounts[kind];
+    if (state.view === kind) {
+      clearAccountConnection(kind);
+      if (kind === "us") {
+        state.usStarted = true;
+        await boot();
+      } else await loadAccount(kind, true);
+    }
   } catch (e) {
-    if (state.view === "pension") {
+    if (state.view === kind) {
       error.textContent = e.message;
       error.hidden = false;
     }
   } finally {
     button.disabled = false;
-    button.textContent = "연금저축 계좌 연결";
+    button.textContent = connectionAction(kind === "us" ? kind : state.view);
   }
 }
 
@@ -529,6 +564,7 @@ async function loadAccount(kind, force = false) {
 
 function renderAccount(data) {
   if (state.view !== data.kind) return;
+  renderAccountCapability(data.kind, data.read_only);
   window.krOrderUI?.connect(data);
   if (typeof window.renderIrpPlanner === "function") window.renderIrpPlanner(data);
   $("account").textContent = data.account || "";
@@ -538,7 +574,7 @@ function renderAccount(data) {
   $("account-data").hidden = !data.configured;
   $("account-empty").hidden = data.configured;
   $("account-refresh").hidden = !data.configured;
-  $("pension-connect").hidden = data.kind !== "pension" || data.configured || !data.can_connect;
+  showAccountConnection(data.kind, !data.configured && data.can_connect);
   if (!data.configured) {
     $("account-meta").textContent = "계좌 연결 전";
     $("account-empty-title").textContent = `한국투자증권 ${accountTitles[data.kind]} 계좌 연결 전`;
@@ -623,10 +659,19 @@ function sameTargetOrder(left, right) {
   return left.length === right.length && left.every((symbol, i) => symbol === right[i]);
 }
 
+const usPlanNumbers = [
+  ["fee_pct", "us-fee", "예상 매매 비용률", 1],
+  ["band_pp", "us-band", "허용 비중 오차", 100],
+  ["min_trade", "us-min-trade", "최소 거래금액", 1e12],
+];
+const usPlanChoices = [["unmanaged", "us-unmanaged", ""], ["price_mode", "us-order-price-mode", "offset"]];
+const usPlanFields = [...usPlanNumbers, ...usPlanChoices];
+
 function preferencesOnly(p) {
   return {
     weights: { ...p.weights }, cash_usage: { ...p.cash_usage }, buy_limit: p.buy_limit ?? null,
     ...(p.symbols ? { symbols: [...p.symbols] } : {}),
+    ...Object.fromEntries(usPlanFields.filter(([key]) => p[key] != null).map(([key]) => [key, p[key]])),
   };
 }
 
@@ -733,10 +778,15 @@ function setEditorTargets(preferences) {
 
 function setEditorPreferences(preferences) {
   setEditorTargets(preferences);
-  $("cash-mode").value = preferences.cash_usage.mode;
-  cashValueInput(preferences.cash_usage.mode).value = preferences.cash_usage.mode === "amount"
-    ? groupAmount(preferences.cash_usage.value) : preferences.cash_usage.value;
+  const { mode, value } = preferences.cash_usage;
+  $("cash-mode").value = mode;
+  cashValueInput(mode).value = mode === "percent" ? value : groupAmount(value);
   $("buy-limit").value = groupAmount(preferences.buy_limit ?? "");
+  for (const [key, id] of usPlanNumbers) {
+    const amount = preferences[key] ?? "";
+    $(id).value = key === "min_trade" ? groupAmount(amount) : amount;
+  }
+  for (const [key, id, fallback] of usPlanChoices) $(id).value = preferences[key] ?? fallback;
   updateEditor();
 }
 
@@ -757,10 +807,11 @@ function draftPreferences() {
   if (sum > 100 + 1e-9) throw new Error(`비중 합계가 ${sum.toFixed(2)}%입니다. 100% 이하로 맞춰 주세요.`);
   const mode = $("cash-mode").value;
   const cash = $("cash-value").value.trim();
-  const value = mode === "all" ? "0" : mode === "amount" ? ungroupAmount(cash) : cash;
+  const value = mode === "all" ? "0" : mode === "percent" ? cash : ungroupAmount(cash);
   if (!isAmount(value))
     throw new Error("사용할 현금을 0 이상으로 입력해 주세요.");
   if (mode === "percent" && Number(value) > 100) throw new Error("현금 사용 비율은 100% 이하여야 합니다.");
+  if (mode === "simulation" && Number(value) > 1e12) throw new Error("입금 예정 금액은 1조 달러 이하여야 합니다.");
   const limit = ungroupAmount($("buy-limit").value.trim());
   if (limit && !isAmount(limit)) {
     throw new Error("총매수 한도를 0 이상으로 입력해 주세요.");
@@ -771,7 +822,23 @@ function draftPreferences() {
   const baseline = state.preferences;
   const explicitSymbols = state.savedPreferences?.symbols || baseline?.symbols
     || (baseline && !sameTargetOrder(symbols, targetSymbols(baseline)));
-  return { weights, cash_usage: { mode, value }, buy_limit: limit || null, ...(explicitSymbols ? { symbols } : {}) };
+  const options = {};
+  for (const [key, id, label, max] of usPlanNumbers) {
+    const amount = ungroupAmount($(id).value.trim());
+    if (amount) {
+      if (!isAmount(amount) || Number(amount) > max) throw new Error(`${label}: 0~${max.toLocaleString("ko-KR")} 범위로 입력해 주세요.`);
+      options[key] = amount;
+    } else if (state.savedPreferences?.[key] != null || baseline?.[key] != null) {
+      options[key] = null;
+    }
+  }
+  for (const [key, id, fallback] of usPlanChoices) {
+    const option = $(id).value || fallback;
+    if (option !== fallback || state.savedPreferences?.[key] != null || baseline?.[key] != null) {
+      options[key] = option || null;
+    }
+  }
+  return { weights, cash_usage: { mode, value }, buy_limit: limit || null, ...(explicitSymbols ? { symbols } : {}), ...options };
 }
 
 function needsTargetComparison(draft) {
@@ -789,7 +856,8 @@ function updateEditor(message) {
   $("no-sell").disabled = state.busy || state.loading;
   const mode = $("cash-mode").value;
   $("cash-value-field").hidden = mode === "all";
-  $("cash-value-label").textContent = mode === "percent" ? "사용 비율 (%)" : "사용 금액 (USD)";
+  $("cash-value-label").textContent = mode === "percent" ? "사용 비율 (%)" : mode === "simulation"
+    ? "입금 예정 금액 (USD)" : "사용 금액 (USD)";
   const demo = (state.plan?.env || state.status?.env) === "demo";
   $("us-demo-ticker-help").hidden = !demo;
   const inputs = usWeightInputs();
@@ -813,7 +881,11 @@ function updateEditor(message) {
     : state.dirty ? "설정이 바뀌었습니다. 다시 비교해야 이 설정으로 주문할 수 있습니다."
     : "비교 결과에 적용된 설정입니다. 저장하면 다음에 열 때도 사용합니다.");
   const available = state.plan?.account_cash;
-  if (draft && ((draft.buy_limit != null && Number(draft.buy_limit) === 0)
+  if (mode === "simulation") {
+    $("cash-preview").textContent = draft
+      ? `가상 입금 ${usd(draft.cash_usage.value)} · 비교 전용`
+      : "입금 예정 금액으로 가상 비교합니다.";
+  } else if (draft && ((draft.buy_limit != null && Number(draft.buy_limit) === 0)
       || (draft.cash_usage.mode !== "all" && Number(draft.cash_usage.value) === 0))) {
     $("cash-preview").textContent = "매도대금만 사용합니다.";
   } else if (available != null && draft) {
@@ -906,6 +978,7 @@ async function boot() {
   showAlert(null);
   setLoading("계좌를 불러오는 중…");
   $("setup").hidden = true;
+  showAccountConnection("us", false);
   try {
     const s = await api("GET", "/api/status");
     state.status = s;
@@ -915,6 +988,7 @@ async function boot() {
       setLoading(null);
       $("setup-error").textContent = s.setup_error;
       $("setup").hidden = false;
+      showAccountConnection("us", s.can_connect);
       return;
     }
     if (s.targets_error) {
@@ -978,12 +1052,13 @@ function renderPlan(p) {
   $("no-sell").checked = !p.allow_sell;
   $("plan-meta").textContent = state.execId
     ? "확인한 계획의 주문 진행 상황을 보여드립니다."
-    : `조회 ${dateTime(state.planAt)} · 한국시간 · USD 기준`;
+    : `${p.simulation ? "입금 예정 금액을 가정한 비교 · " : ""}조회 ${dateTime(state.planAt)} · 한국시간 · USD 기준`;
 
   $("stat-total").textContent = usd(p.total_value);
   $("stat-total-sub").textContent = Number(p.reserved_cash) > 0 ? `별도 보유 현금 ${usd(p.reserved_cash)} 제외` : "목표 종목 평가액 + 사용할 현금";
   $("stat-cash").textContent = usd(p.account_cash ?? p.cash);
-  const cashBasis = p.sale_proceeds_only ? "매도대금만 사용" : `현재 현금 사용 한도 ${usd(p.cash)}`;
+  const cashBasis = p.sale_proceeds_only ? "매도대금만 사용"
+    : p.simulation ? `가정 현금 ${usd(p.cash)}` : `현재 현금 사용 한도 ${usd(p.cash)}`;
   $("stat-cash-sub").textContent = `${cashBasis} · 거래 후 총현금 예상 ${usd(p.account_est_cash_after ?? p.est_cash_after)}`;
   if (p.preferences) setEditorPreferences(p.preferences);
   setStat("sell", p.sell_amount, p.sell_count, p.allow_sell ? null : "매도 제외 모드");
@@ -992,7 +1067,7 @@ function renderPlan(p) {
   renderRows(p);
   renderComparison(p);
   renderNotices(p);
-  renderSettings(p.settings);
+  renderSettings(p.settings, p.price_mode);
   updateActionBar();
 }
 
@@ -1089,7 +1164,7 @@ function renderOrderRows(rows, body, money) {
           ),
         ),
         h("td", { "data-label": "주문 수량" }, trade, r.note ? h("span", { class: "row-note" }, r.note) : null),
-        h("td", { class: "num", "data-label": "주문 지정가" }, r.trade_qty && r.limit_price != null ? money(r.limit_price) : "—"),
+        h("td", { class: "num", "data-label": r.limit_price_label || "주문 지정가" }, r.trade_qty && r.limit_price != null ? money(r.limit_price) : "—"),
         h("td", { class: "num", "data-label": "예상 거래금액" }, r.trade_qty ? money(r.trade_amount) : ""),
         h(
           "td",
@@ -1135,9 +1210,15 @@ function renderNotices(p) {
   $("notices").replaceChildren(...items);
 }
 
-function renderSettings(s) {
+function orderPriceLabel(mode, offset) {
+  if (mode === "best") return "상대 1호가 지정가";
+  if (mode === "current") return "현재가 지정가";
+  return `현재가 ±${offset}% 지정가`;
+}
+
+function renderSettings(s, priceMode) {
   const parts = [
-    `지정가 현재가 ±${s.limit_offset_pct}%`,
+    orderPriceLabel(priceMode, s.limit_offset_pct),
     `예상 수수료 ${(s.fee_rate * 100).toFixed(2)}%`,
     s.band_pct ? `허용 범위 ${s.band_pct}%p` : null,
     s.min_trade_usd ? `최소 거래 ${usd(s.min_trade_usd)}` : null,
@@ -1155,8 +1236,9 @@ function updateActionBar() {
   const p = state.plan;
   const bar = $("action-bar");
   const btn = $("execute");
-  if (!p || state.busy || state.execId || state.loading) {
+  if (!p || p.simulation || state.busy || state.execId || state.loading) {
     bar.hidden = true;
+    btn.disabled = true;
     return;
   }
   bar.hidden = false;
@@ -1381,7 +1463,7 @@ async function loadOrders() {
 
 function openConfirm() {
   const p = state.plan;
-  if (!p || !p.has_trades || state.busy || state.execId || state.loading || state.dirty || planAgeSeconds() >= p.ttl_seconds || p.blocking_orders?.length) return;
+  if (!p || p.simulation || !p.has_trades || state.busy || state.execId || state.loading || state.dirty || planAgeSeconds() >= p.ttl_seconds || p.blocking_orders?.length) return;
   const env = $("confirm-env");
   env.className = `env-banner ${p.env}`;
   env.textContent = ENV[p.env].banner(p.account);
@@ -1395,7 +1477,7 @@ function openConfirm() {
     p.buy_count ? `매수 ${p.buy_count}건 ${usd(p.buy_amount)}` : null,
   ]
     .filter(Boolean)
-    .join(" · ") + " (지정가 기준, 수수료 제외)";
+    .join(" · ") + ` (${orderPriceLabel(p.price_mode, p.settings.limit_offset_pct)} 기준, 수수료 제외)`;
   const buyLimit = p.buy_limit == null ? "" : ` 총매수 한도 ${usd(p.buy_limit)} (예상 수수료 포함).`;
   $("confirm-cash").textContent = p.sale_proceeds_only ? `이번 주문은 매도대금만 사용합니다. 별도 보유 현금 ${usd(p.reserved_cash || 0)}은 매수에서 제외합니다.${buyLimit}`
     : `현재 현금 중 ${usd(p.cash)}까지 사용합니다. 별도 보유 현금 ${usd(p.reserved_cash || 0)}은 매수에서 제외합니다. 매도대금은 매수에 사용할 수 있습니다.${buyLimit}`;
@@ -1431,7 +1513,7 @@ function openConfirm() {
 
 function confirmReady() {
   return !state.dirty && !state.loading && !state.busy && !state.execId
-    && state.plan && planAgeSeconds() < state.plan.ttl_seconds
+    && state.plan && !state.plan.simulation && planAgeSeconds() < state.plan.ttl_seconds
     && $("confirm-input").value.trim().toLowerCase() === "yes";
 }
 
@@ -1949,7 +2031,8 @@ window.addEventListener("hashchange", setViewFromHash);
 $("logout").hidden = document.querySelector('meta[name="login-enabled"]')?.content !== "true";
 $("logout").addEventListener("click", async () => {
   const button = $("logout");
-  clearPensionConnection();
+  clearAccountConnection("us");
+  clearAccountConnection("domestic");
   button.disabled = true;
   try {
     await api("POST", "/auth/logout", {});
@@ -1963,7 +2046,8 @@ $("account-refresh").addEventListener("click", () => loadAccount(state.view, tru
 document.addEventListener("kr-order-updated", event => {
   if (event.detail?.demoFilled === state.view) loadAccount(state.view, true);
 });
-$("pension-connect").addEventListener("submit", connectPension);
+$("pension-connect").addEventListener("submit", event => connectAccount(event, state.view));
+$("us-connect").addEventListener("submit", event => connectAccount(event, "us"));
 $("home-refresh").addEventListener("click", () => loadHome(true));
 $("home-display-krw").addEventListener("click", () => selectHomeCurrency("KRW"));
 $("home-display-usd").addEventListener("click", () => selectHomeCurrency("USD"));
@@ -1987,13 +2071,20 @@ $(usTargetEntry.symbol).addEventListener("keydown", (event) => {
 });
 $("weight-inputs").addEventListener("input", markEditorChanged);
 $("cash-value").addEventListener("input", event => {
-  if ($("cash-mode").value === "amount") formatAmountInput(event.target);
+  if (["amount", "simulation"].includes($("cash-mode").value)) formatAmountInput(event.target);
   markEditorChanged();
 });
 $("buy-limit").addEventListener("input", event => {
   formatAmountInput(event.target);
   markEditorChanged();
 });
+for (const [key, id] of usPlanNumbers) {
+  $(id).addEventListener("input", event => {
+    if (key === "min_trade") formatAmountInput(event.target);
+    markEditorChanged();
+  });
+}
+for (const [, id] of usPlanChoices) $(id).addEventListener("change", markEditorChanged);
 $("cash-mode").addEventListener("change", () => {
   const mode = $("cash-mode").value;
   cashValueInput(mode).value = mode === "percent" ? "100"

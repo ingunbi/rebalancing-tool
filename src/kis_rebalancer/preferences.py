@@ -11,7 +11,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from .config import ConfigError
-from .models import CashUsage, Target
+from .models import CashUsage, Settings, Target
 from .rebalance import validate_targets
 
 US_TICKER = re.compile(r"[A-Z][A-Z0-9]*(?:[.-][A-Z0-9]+)*")
@@ -28,6 +28,11 @@ class Preferences:
     cash_usage: CashUsage
     buy_limit: Decimal | None = None
     symbols: tuple[str, ...] | None = None
+    fee_pct: Decimal | None = None
+    band_pp: Decimal | None = None
+    min_trade: Decimal | None = None
+    unmanaged: str | None = None
+    price_mode: str = "offset"
 
     def to_json(self) -> dict:
         return {
@@ -35,6 +40,11 @@ class Preferences:
             "cash_usage": {"mode": self.cash_usage.mode, "value": str(self.cash_usage.value)},
             **({"buy_limit": str(self.buy_limit)} if self.buy_limit is not None else {}),
             **({"symbols": list(self.symbols)} if self.symbols is not None else {}),
+            **({"fee_pct": str(self.fee_pct)} if self.fee_pct is not None else {}),
+            **({"band_pp": str(self.band_pp)} if self.band_pp is not None else {}),
+            **({"min_trade": str(self.min_trade)} if self.min_trade is not None else {}),
+            **({"unmanaged": self.unmanaged} if self.unmanaged is not None else {}),
+            **({"price_mode": self.price_mode} if self.price_mode != "offset" else {}),
         }
 
     def apply(self, targets: list[Target]) -> list[Target]:
@@ -45,6 +55,13 @@ class Preferences:
             target = configured.get(symbol)
             selected.append(replace(target, weight=weight) if target else Target(symbol, weight))
         return selected
+
+    def apply_settings(self, settings: Settings) -> Settings:
+        return replace(settings,
+                       fee_rate=settings.fee_rate if self.fee_pct is None else self.fee_pct / 100,
+                       band_pct=settings.band_pct if self.band_pp is None else self.band_pp,
+                       min_trade_usd=settings.min_trade_usd if self.min_trade is None else self.min_trade,
+                       unmanaged=self.unmanaged or settings.unmanaged)
 
 
 def _decimal(value, label: str) -> Decimal:
@@ -84,11 +101,13 @@ def _cash_usage(value) -> CashUsage:
     if not isinstance(value, dict) or set(value) - {"mode", "value"}:
         raise PreferencesError("현금 사용 설정 형식이 올바르지 않습니다.")
     mode = value.get("mode")
-    if mode not in ("all", "amount", "percent"):
-        raise PreferencesError("현금 사용 방식은 all, amount, percent 중 하나여야 합니다.")
+    if mode not in ("all", "amount", "percent", "simulation"):
+        raise PreferencesError("현금 사용 방식을 확인하세요.")
     amount = _decimal(value.get("value", "0" if mode == "all" else None), "현금 사용 값")
     if mode == "percent" and amount > 100:
         raise PreferencesError("현금 사용 비율은 0~100% 사이여야 합니다.")
+    if mode == "simulation" and (amount > Decimal("1000000000000") or amount != amount.quantize(Decimal("0.01"))):
+        raise PreferencesError("입금 예정 금액은 소수 둘째 자리까지 1조 달러 이하로 입력하세요.")
     return CashUsage(mode, Decimal("0") if mode == "all" else amount)
 
 
@@ -109,11 +128,32 @@ def parse(data: dict, base: Preferences) -> Preferences:
         buy_limit = _decimal(buy_limit, "총매수 한도")
         if buy_limit > Decimal("1000000000000") or buy_limit != buy_limit.quantize(Decimal("0.01")):
             raise PreferencesError("총매수 한도는 소수 둘째 자리까지 1조 달러 이하로 입력하세요.")
+
+    def optional_amount(key, label, maximum):
+        value = data.get(key, getattr(base, key))
+        if value is None:
+            return None
+        result = _decimal(value, label)
+        if result > maximum:
+            raise PreferencesError(f"{label}은(는) {maximum} 이하여야 합니다.")
+        return result
+
+    unmanaged = data.get("unmanaged", base.unmanaged)
+    if unmanaged not in (None, "require", "ignore", "sell"):
+        raise PreferencesError("목표 외 보유 종목 처리 방식을 확인하세요.")
+    price_mode = data.get("price_mode", base.price_mode)
+    if price_mode not in ("offset", "current", "best"):
+        raise PreferencesError("주문 가격 방식을 확인하세요.")
     return Preferences(
         _weights(data.get("weights", base.weights), order),
         _cash_usage(data["cash_usage"]) if "cash_usage" in data else base.cash_usage,
         buy_limit,
         symbols,
+        fee_pct=optional_amount("fee_pct", "예상 매매 비용률", 1),
+        band_pp=optional_amount("band_pp", "허용 비중 오차", 100),
+        min_trade=optional_amount("min_trade", "최소 거래금액", Decimal("1000000000000")),
+        unmanaged=unmanaged,
+        price_mode=price_mode,
     )
 
 
@@ -151,7 +191,8 @@ def load(targets_path: str | Path, targets: list[Target]) -> tuple[Preferences, 
     except (OSError, ValueError, UnicodeError) as exc:
         raise PreferencesError(f"저장한 화면 설정({path.name})을 읽을 수 없습니다. 초기값을 다시 적용하고 저장하세요.") from exc
     if (not isinstance(data, dict) or not {"weights", "cash_usage"} <= set(data)
-            or set(data) - {"weights", "cash_usage", "buy_limit", "symbols"}):
+            or set(data) - {"weights", "cash_usage", "buy_limit", "symbols", "fee_pct", "band_pp",
+                            "min_trade", "unmanaged", "price_mode"}):
         raise PreferencesError("저장한 화면 설정 형식이 올바르지 않습니다. 초기값을 다시 적용하고 저장하세요.")
     return parse(data, base), True
 

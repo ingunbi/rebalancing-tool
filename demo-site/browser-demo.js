@@ -50,10 +50,14 @@
     catch { return null; }
   }
 
+  function usPreferences({ weights, cash_usage, buy_limit, symbols, fee_pct, band_pp, min_trade, unmanaged, price_mode }) {
+    return { weights, cash_usage, buy_limit, symbols, fee_pct, band_pp, min_trade, unmanaged, price_mode };
+  }
+
   async function rememberUsPreferences(response) {
     try {
-      const { weights, cash_usage, buy_limit, symbols } = await response.clone().json();
-      localStorage.setItem(usPreferencesKey, JSON.stringify({ weights, cash_usage, buy_limit, symbols }));
+      const preferences = await response.clone().json();
+      localStorage.setItem(usPreferencesKey, JSON.stringify(usPreferences(preferences)));
     } catch {
       // A browser with storage disabled can still save for the current worker.
     }
@@ -78,8 +82,8 @@
     } else {
       const response = await demoRequest("/api/preferences", { headers: apiHeaders });
       if (!response.ok) throw new Error("저장한 비중을 확인하지 못했습니다.");
-      const { saved, weights, cash_usage, buy_limit, symbols } = await response.json();
-      if (saved) preferences = { weights, cash_usage, buy_limit, symbols };
+      const saved = await response.json();
+      if (saved.saved) preferences = usPreferences(saved);
     }
     try {
       sessionStorage.setItem(resetKey, JSON.stringify({ scope, preferences }));

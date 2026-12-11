@@ -91,6 +91,55 @@ def test_targets_use_cash_after_pending_settlements_instead_of_raw_deposit():
         plan({'targets': [{'symbol': '111111', 'weight': '100'}]}, snap)
 
 
+def test_percentage_cash_uses_whole_won_d2_and_reserves_the_rest():
+    snap = snapshot(1, '999999')
+    snap['totals']['cash_d2'] = '100001'
+    args = irp_plan.validate({'targets': [{'symbol': '111111', 'weight': 0},
+                                         {'symbol': '222222', 'weight': 100}],
+                              'cash_mode': 'percent', 'cash': '50', 'fee_pct': 0})
+    result = irp_plan.compare(snap, *args, {'111111': {'price': '10000'}, '222222': {'price': '10000'}},
+                              preview=True, no_sell=True, buying_power={'222222': (Decimal('90001'), 5)})
+    assert Decimal(result['cash']) == 50000
+    assert Decimal(result['buy_budget']) == 40000
+    assert [row['trade_qty'] for row in result['rows']] == [0, 4]
+    with pytest.raises(ConfigError, match='사용 비율'):
+        irp_plan.validate({'targets': [{'symbol': '111111', 'weight': 0}], 'cash_mode': 'percent', 'cash': 101})
+
+
+def test_band_and_minimum_trade_skip_small_weight_changes_and_transactions():
+    data = {'targets': [{'symbol': '111111', 'weight': 30}, {'symbol': '222222', 'weight': 50}],
+            'band_pp': 5, 'min_trade': 160000}
+    result = irp_plan.compare(snapshot(10, '200000'), *irp_plan.validate(data),
+                              {'111111': {'price': '10000'}, '222222': {'price': '10000'}},
+                              **irp_plan.plan_options_from(data))
+    assert [row['trade_qty'] for row in result['rows']] == [0, 0]
+    assert [row['note'] for row in result['rows']] == ['허용 비중 오차 이내', '최소 거래금액 미만']
+    assert Decimal(result['cash_after']) == 200000
+
+
+@pytest.mark.parametrize(('mode', 'total', 'quantities'), [
+    ('ignore', 100000, [('222222', 10)]),
+    ('sell', 200000, [('222222', 20), ('111111', -10)]),
+])
+def test_omitted_holdings_follow_explicit_policy_without_mutating_targets(mode, total, quantities):
+    data = {'targets': [{'symbol': '222222', 'weight': 100}], 'unmanaged': mode, 'fee_pct': 0}
+    snap = snapshot(10, '100000')
+    args = irp_plan.validate(data)
+    targets = irp_plan.plan_targets(snap, args[0], mode)
+    quotes = {t['symbol']: {'price': '10000'} for t in targets}
+    result = irp_plan.compare(snap, *args, quotes, **irp_plan.plan_options_from(data))
+    assert Decimal(result['total']) == total
+    assert [(row['symbol'], row['trade_qty']) for row in result['rows']] == quantities
+    assert result['ignored_symbols'] == (['111111'] if mode == 'ignore' else [])
+    assert [target['symbol'] for target in args[0]] == ['222222']
+
+
+@pytest.mark.parametrize('data', [{'band_pp': 101}, {'min_trade': '0.5'}, {'unmanaged': 'other'}])
+def test_invalid_plan_options_are_rejected(data):
+    with pytest.raises(ConfigError):
+        irp_plan.plan_options_from(data)
+
+
 def test_cash_target_and_large_budget_finish_with_nonnegative_cash():
     r=plan({'targets':[{'symbol':'111111','weight':70}], 'cash_mode':'simulation','cash':10**12,'fee_pct':1},prices={'111111':{'price':1}})
     assert Decimal(r['cash_after'])>=0 and Decimal(r['cash_target_pct'])==30

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from .models import AccountSnapshot, OpenOrder, OrderResult, Position, Side, Target
+from .rebalance import tick_size
 
 D = Decimal
 FEE = D("0.0025")
@@ -104,6 +105,11 @@ class DemoBroker:
             if self._default_quote is not None:
                 return self._default_quote
             raise LookupError(f"데모 계좌에 {symbol} 시세가 없습니다.")
+
+    def best_quote(self, symbol: str, exchange: str) -> dict:
+        price, _ = self.quote(symbol, exchange)
+        tick = tick_size(price)
+        return {"bid": max(tick, price - tick), "ask": price + tick}
 
     def place_order(self, side: Side, symbol: str, exchange: str, qty: int, limit_price: Decimal, *,
                     fee: Decimal = FEE, name: str | None = None) -> OrderResult:

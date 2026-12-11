@@ -20,6 +20,10 @@ class Broker(Protocol):
         """(현재가, 주문용 거래소 코드). exchange 가 없으면 자동 판별."""
         ...
 
+    def best_quote(self, symbol: str, exchange: str) -> dict:
+        """주문용 거래소의 매수·매도 1호가."""
+        ...
+
     def place_order(self, side: Side, symbol: str, exchange: str, qty: int, limit_price: Decimal) -> OrderResult:
         """지정가 주문. 실패해도 예외 대신 ok=False 로 돌려줍니다."""
         ...

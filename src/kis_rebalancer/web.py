@@ -31,7 +31,7 @@ from urllib.parse import urlsplit
 import requests
 
 from .broker import Broker
-from .config import ConfigError, load_credentials, load_targets, portfolio_name
+from .config import ConfigError, load_targets, portfolio_name, read_mock_sell_tr_id, read_overseas_credentials as load_credentials
 from .domestic import AccountProvider, settlement_cash
 from .engine import (
     NY,
@@ -235,17 +235,20 @@ def excluded_buys_json(plan: Plan, selected: dict[str, int] | None = None) -> li
 def plan_json(rec: PlanRecord) -> dict:
     p, s = rec.plan, rec.settings
     total = p.total_value or Decimal(1)
+    account_cash = p.account_cash if p.account_cash is not None else p.cash
     return {
         "plan_id": rec.id,
         "ttl_seconds": PLAN_TTL,
         "allow_sell": rec.allow_sell,
         "total_value": num(p.total_value),
         "cash": num(p.cash),
-        "account_cash": str(p.account_cash if p.account_cash is not None else p.cash),
+        "account_cash": str(account_cash),
         "reserved_cash": str(p.reserved_cash),
         "buy_limit": num(p.buy_limit),
         "sale_proceeds_only": p.sale_proceeds_only,
-        "account_total_value": str(p.total_value + p.reserved_cash),
+        "simulation": p.simulation,
+        "price_mode": p.price_mode,
+        "account_total_value": str(p.total_value + (account_cash - p.cash if p.simulation else p.reserved_cash)),
         "account_est_cash_after": str(p.est_cash_after + p.reserved_cash),
         "preferences": rec.preferences,
         "cash_weight": num(p.cash / total),
@@ -499,12 +502,14 @@ class WebApp:
     def _route(self, method: str, path: str, data: dict) -> dict:
         parts = path.strip("/").split("/")[1:]  # "api" 다음부터
         match method, parts:
-            case "POST", ["accounts", "pension", "connect"]:
-                if not self._pension_connect_enabled():
-                    raise HttpError(403, "로그인 보호가 적용된 연금저축 화면에서 계좌를 연결할 수 있습니다.", "connection_disabled")
-                result = self.account_provider.connect_pension(data)
+            case "POST", ["accounts", kind, "connect"] if kind in AccountProvider.connection_kinds:
+                if not self._account_connect_enabled():
+                    raise HttpError(403, "로그인 보호가 적용된 계좌 화면에서 연결할 수 있습니다.", "connection_disabled")
+                if kind == "us":
+                    self._require_editable()
+                result = self.account_provider.connect_account(kind, data)
                 self._latest_overview = None
-                self._fill_cache.pop("pension", None)
+                self._fill_cache.pop(kind, None)
                 return result
             case "POST", [kind, "orders", "cancel-deferred"] if kind in kr_orders.KINDS:
                 return self.kr_orders.cancel_deferred(kind, data)
@@ -563,22 +568,29 @@ class WebApp:
                 targets, mode, cash, fee = irp_plan.validate(data)
                 buy_limit = irp_plan.buy_limit_from(data)
                 no_sell = irp_plan.no_sell_from(data)
+                options = irp_plan.plan_options_from(data)
+                price_mode = data.get("price_mode", "current")
+                if price_mode not in kr_orders.PRICE_MODES:
+                    raise ConfigError("비교 가격 방식을 확인하세요.")
                 snapshot = self.account_snapshot(kind)
                 if not snapshot.get("configured"):
                     raise ConfigError(f"{kind.upper()} 계좌를 먼저 연결하세요.")
-                quotes = self.account_provider.account_quotes(kind, [t["symbol"] for t in targets])
-                if kind in kr_orders.KINDS:
+                quote_targets = irp_plan.plan_targets(snapshot, targets, options["unmanaged"])
+                quotes = self.account_provider.account_quotes(kind, [t["symbol"] for t in quote_targets])
+                if kind in kr_orders.KINDS and not snapshot.get("read_only"):
                     return self.kr_orders.compare(kind, snapshot, targets, mode, cash, fee, quotes,
-                                                  buy_limit=buy_limit, no_sell=no_sell)
+                                                  buy_limit=buy_limit, no_sell=no_sell, **options)
                 result = irp_plan.compare(snapshot, targets, mode, cash, fee, quotes, preview=True,
-                                          buy_limit=buy_limit, no_sell=no_sell)
-                if snapshot.get("env") == "real" and mode != "simulation":
-                    prices = {row["symbol"]: Decimal(row["price"]) for row in result["rows"] if row["target_qty"] > row["qty"]}
+                                          buy_limit=buy_limit, no_sell=no_sell, **options)
+                if kind == "irp" and snapshot.get("env") == "real" and mode != "simulation":
+                    prices = {row["symbol"]: Decimal(row["price"]) for row in result["rows"]
+                              if row["trade_qty"] > 0 or row.get("excluded_buy_qty")}
                     buying_power = self.account_provider.irp_buying_power(prices, fee) if prices else {}
                     if buying_power:
-                        return irp_plan.compare(snapshot, targets, mode, cash, fee, quotes, preview=True,
-                                                buy_limit=buy_limit, buying_power=buying_power, no_sell=no_sell)
-                return result
+                        result = irp_plan.compare(snapshot, targets, mode, cash, fee, quotes, preview=True,
+                                                  buy_limit=buy_limit, buying_power=buying_power,
+                                                  no_sell=no_sell, **options)
+                return self._reference_prices(kind, result, price_mode, snapshot.get("env"))
             case "GET", ["accounts", kind]:
                 return self.account_snapshot(kind)
             case "POST", ["plan"]:
@@ -622,6 +634,22 @@ class WebApp:
             return ()
         return tuple(getattr(self.account_provider, "kinds", ("domestic",)))
 
+    def _reference_prices(self, kind: str, result: dict, price_mode: str, env: str | None) -> dict:
+        trades = [row for row in result["rows"] if row["trade_qty"]]
+        if price_mode == "current" or env == "demo":
+            # The demo quotes the same synthetic price on both sides of the book.
+            for row in trades:
+                row["reference_price"] = row["price"]
+        elif trades and env == "real":
+            broker = kr_orders.OrderBroker(self.account_provider.execution_client(kind))
+            for row in trades:
+                side = "buy" if row["trade_qty"] > 0 else "sell"
+                try:
+                    row["reference_price"] = kr_orders.best_price(broker, {**row, "side": side})
+                except (ConfigError, KISError, requests.RequestException):
+                    row["reference_price"] = None
+        return {**result, "price_mode": price_mode}
+
     def account_profiles(self) -> dict:
         provided = {}
         if self.account_provider is not None:
@@ -629,7 +657,7 @@ class WebApp:
         # 연금·ISA는 각각의 계좌 연결이 필요합니다. 기본 계좌나 과거 보유내역으로 대체하지 않습니다.
         return {"accounts": [provided.get(kind) or unconfigured_account(kind) for kind in ACCOUNT_TITLES]}
 
-    def _pension_connect_enabled(self) -> bool:
+    def _account_connect_enabled(self) -> bool:
         return self.auth is not None and isinstance(self.account_provider, AccountProvider) and not self.account_provider.demo
 
     def account_snapshot(self, kind: str) -> dict:
@@ -641,9 +669,9 @@ class WebApp:
                     "totals": None, "holdings": [], "notes": []}
         try:
             snapshot = self.account_provider.snapshot(kind)
-            if kind == "pension" and not snapshot["configured"] and self._pension_connect_enabled():
+            if not snapshot["configured"] and self._account_connect_enabled():
                 return {**snapshot, "can_connect": True,
-                        "setup_message": "연금저축 계좌번호와 이 계좌에 발급된 App Key, App Secret을 입력해 주세요."}
+                        "setup_message": "계좌번호와 이 계좌에 발급된 App Key, App Secret을 입력해 주세요."}
             return snapshot
         except requests.RequestException as exc:
             # 네트워크 예외 문자열에는 계좌 쿼리가 포함될 수 있어 화면에 그대로 노출하지 않습니다.
@@ -898,6 +926,8 @@ class WebApp:
             out["env"], out["account"] = env_of(broker), broker.account_label
         except ConfigError as e:
             out["setup_error"] = str(e)
+            if self._account_connect_enabled() and self.account_provider.connection_open("us"):
+                out["can_connect"] = True
         return out
 
     def _require_editable(self) -> None:
@@ -929,11 +959,12 @@ class WebApp:
         self.latest = None
         targets, settings = self._targets()
         chosen = preferences.resolve(self.targets_path, targets, overrides or {})
+        settings = chosen.apply_settings(settings)
         broker = self.broker_factory(settings)
         plan = make_plan(broker, chosen.apply(targets), settings, allow_sell=not no_sell,
-                         cash_usage=chosen.cash_usage, buy_limit=chosen.buy_limit)
+                         cash_usage=chosen.cash_usage, buy_limit=chosen.buy_limit, price_mode=chosen.price_mode)
         rec = PlanRecord(secrets.token_hex(8), plan, settings, broker, self.clock(), not no_sell, chosen.to_json())
-        blocking = blocking_orders(broker, plan) if plan.has_trades else []
+        blocking = blocking_orders(broker, plan) if plan.has_trades and not plan.simulation else []
         self.latest = rec
         return {
             **plan_json(rec),
@@ -1146,6 +1177,8 @@ class WebApp:
         if self.clock() - rec.created > PLAN_TTL:
             raise HttpError(409, f"계산한 지 {PLAN_TTL / 60:.0f}분이 지났습니다. 시세가 바뀌었을 수 있으니 다시 계산하세요.", "stale_plan")
         plan = rec.plan
+        if plan.simulation:
+            raise HttpError(400, "가상 입금 비교는 주문할 수 없습니다. 실제 현금으로 다시 비교하세요.", "simulation")
         if not plan.has_trades:
             raise HttpError(400, "거래할 내용이 없습니다.", "no_trades")
         existing = blocking_orders(rec.broker, plan)
@@ -1290,6 +1323,8 @@ class WebApp:
                 if self._us_broker_key(broker) != log['broker_key']:
                     continue
                 raw = log['auto_plan']
+                if raw.get('simulation'):
+                    continue
                 rows = [PlanRow(**{k: Decimal(v) if v is not None and k in (
                     'price', 'target_weight', 'current_weight', 'limit_price') else v for k, v in row.items()})
                         for row in raw['rows']]
@@ -1297,6 +1332,7 @@ class WebApp:
                     'total_value', 'cash', 'cash_target_weight', 'est_cash_after', 'reserved_cash')},
                     buy_limit=Decimal(raw['buy_limit']) if raw.get('buy_limit') is not None else None,
                     sale_proceeds_only=bool(raw.get('sale_proceeds_only')),
+                    price_mode=raw.get('price_mode', 'offset'),
                     excluded_buys=raw.get('excluded_buys', {}),
                     warnings=raw['warnings'], cash_note=raw['cash_note'],
                     account_cash=Decimal(raw['account_cash']) if raw['account_cash'] is not None else None,
@@ -1555,7 +1591,10 @@ def kis_factory(env_file: str | Path) -> BrokerFactory:
         if broker is None:
             from .kis import KISOverseasBroker
 
-            broker = KISOverseasBroker(load_credentials(env_file), cash_source=settings.cash_source)
+            credentials = load_credentials(env_file)
+            broker = KISOverseasBroker(credentials, cash_source=settings.cash_source)
+            if not credentials.is_real and (sell_tr_id := read_mock_sell_tr_id(env_file)):
+                broker.tr["sell"] = sell_tr_id
             cache["kis"] = broker
         broker.cash_source = settings.cash_source  # targets.yaml 을 고치면 바로 반영
         return broker

@@ -48,9 +48,9 @@ class Target:
 
 @dataclass(frozen=True)
 class CashUsage:
-    """이번 리밸런싱에 포함할 기존 현금: 전부, USD 금액, 또는 백분율."""
+    """비교에 포함할 현금: 전부, USD 금액, 백분율 또는 가상 입금액."""
 
-    mode: str = "all"  # all | amount | percent
+    mode: str = "all"  # all | amount | percent | simulation
     value: Decimal = Decimal("0")
 
 
@@ -61,7 +61,7 @@ class Settings:
     cash_buffer_usd: Decimal = Decimal("0")
     fee_rate: Decimal = Decimal("0.0025")
     limit_offset_pct: Decimal = Decimal("0.5")
-    unmanaged: str = "ignore"  # ignore | sell
+    unmanaged: str = "ignore"  # ignore | sell | require
     cash_source: str = "usd"  # usd | usd+krw (통합증거금 원화 환전분 포함)
 
 
@@ -118,6 +118,8 @@ class Plan:
     buy_limit: Decimal | None = None  # 지정가와 예상 수수료를 합산한 총매수 한도
     sale_proceeds_only: bool = False
     excluded_buys: dict[str, int] = field(default_factory=dict)
+    simulation: bool = False
+    price_mode: str = "offset"
 
     @property
     def sells(self) -> list[PlanRow]:

@@ -324,10 +324,11 @@ class OrderService:
         if any(r['identity']==identity(client) and r['state'] in ('submitting','unknown') for r in self.load()):
             raise ConfigError('접수 여부가 불확실한 주문이 있습니다. 주문 기록에서 한투 앱 확인을 마쳐야 새 주문이 가능합니다.')
 
-    def compare(self, kind, snapshot, targets, mode, cash, fee, quotes, *, broker=None, buy_limit=None, no_sell=False):
+    def compare(self, kind, snapshot, targets, mode, cash, fee, quotes, *, broker=None, buy_limit=None,
+                no_sell=False, **plan_options):
         result = irp_plan.compare(snapshot, targets, mode, cash, fee, quotes, preview=True,
-                                  buy_limit=buy_limit, no_sell=no_sell)
-        buys = [row for row in result['rows'] if row['target_qty'] > row['qty']]
+                                  buy_limit=buy_limit, no_sell=no_sell, **plan_options)
+        buys = [row for row in result['rows'] if row['trade_qty'] > 0 or row.get('excluded_buy_qty')]
         if mode == 'simulation' or not buys or (broker is None and snapshot.get('env') not in ('real', 'mock', 'demo')):
             return result
         try:
@@ -337,7 +338,7 @@ class OrderService:
         except (ConfigError, KISError, requests.RequestException):
             return result
         return irp_plan.compare(snapshot, targets, mode, cash, fee, quotes, preview=True,
-                                buying_power=power, buy_limit=buy_limit, no_sell=no_sell)
+                                buying_power=power, buy_limit=buy_limit, no_sell=no_sell, **plan_options)
 
     def prepare(self,kind,data):
         self.plans.pop(kind,None)
@@ -347,13 +348,15 @@ class OrderService:
         targets,mode,cash,fee=irp_plan.validate(data)
         buy_limit=irp_plan.buy_limit_from(data)
         no_sell=irp_plan.no_sell_from(data)
+        plan_options=irp_plan.plan_options_from(data)
         if mode=='simulation':raise ConfigError('가상 현금 비교에서는 주문할 수 없습니다.')
         client=self.client(kind);self.blocked(client)
         broker=self.broker_for(client);broker.pending()
         snapshot=self.provider.snapshot(kind)
-        quotes=self.provider.account_quotes(kind,[t['symbol'] for t in targets])
+        quote_targets=irp_plan.plan_targets(snapshot, targets, plan_options['unmanaged'])
+        quotes=self.provider.account_quotes(kind,[t['symbol'] for t in quote_targets])
         result=self.compare(kind,snapshot,targets,mode,cash,fee,quotes,broker=broker,
-                            buy_limit=buy_limit,no_sell=no_sell)
+                            buy_limit=buy_limit,no_sell=no_sell, **plan_options)
         settled_cash = settlement_cash(snapshot['totals'])
         rows=[]
         for row in result['rows']:

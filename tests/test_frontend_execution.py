@@ -694,7 +694,7 @@ test('unconnected accounts hide the previous balance and have no refresh or manu
     assert.equal(element('account-meta').textContent, '계좌 연결 전');
     assert.match(element('account-empty-title').textContent, /한국투자증권.*연결 전/);
     assert.equal(element('account-empty-message').textContent, '계좌 이전을 마친 뒤 연결해 주세요.');
-    if (kind === 'irp') assert.match(element('account-notice').textContent, /IRP 주문을 지원하지/);
+    if (kind === 'irp') assert.match(element('account-notice').textContent, /한투 앱에서 매매/);
   }
   assert.ok(calls.every(call => call.method === 'GET'));
   const html = fs.readFileSync('src/kis_rebalancer/static/index.html', 'utf8');

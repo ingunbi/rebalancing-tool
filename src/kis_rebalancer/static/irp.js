@@ -7,6 +7,7 @@
   const money = n => `${Number(n).toLocaleString('ko-KR', {maximumFractionDigits:0})}원`;
   let account = null, draftKey = '', revision = 0, loading = false, requestId = 0, renderId = 0;
   const names = {domestic:'국내주식',pension:'연금저축',irp:'IRP',isa:'ISA'};
+  const cashModes = ['deposit','amount','percent','simulation'];
   const targetLimit = 30;
   const targetEntry = {
     add:'irp-add', entry:'irp-target-entry', symbol:'irp-target-symbol', name:'irp-target-name', status:'irp-target-status',
@@ -99,13 +100,41 @@
     el('irp-cash-weight').textContent = Number.isFinite(value) && value <= 100 + 1e-9 ? `${Math.max(0, 100 - value).toFixed(2)}%` : '합계 확인 필요';
   }
   function controls() {
-    el('irp-cash-field').hidden = el('irp-cash-mode').value === 'deposit';
+    const mode = el('irp-cash-mode').value;
+    const percent = mode === 'percent';
+    const cash = el('irp-cash');
+    const type = percent ? 'number' : 'text';
+    if (cash.type !== type) {
+      cash.type = type;
+      cash.value = percent ? '100' : '0';
+    }
+    cash.inputMode = percent ? 'decimal' : 'numeric';
+    cash.min = percent ? '0' : '';
+    cash.max = percent ? '100' : '';
+    cash.step = percent ? 'any' : '';
+    el('irp-cash-field').hidden = mode === 'deposit';
+    el('irp-cash-value-label').textContent = percent ? '사용 비율 (%)' : '계산에 포함할 총현금 (원)';
     el('irp-buy-limit-help').textContent = el('irp-no-sell').checked
       ? '매수만 선택한 상태에서 총매수 한도에 0을 입력하면 주문할 수량이 없습니다.'
       : '총매수 한도에 0을 입력하면 매도대금만 사용합니다.';
   }
-  function payload() { return {targets:rows(),cash_mode:el('irp-cash-mode').value,cash:ungroupAmount(el('irp-cash').value.trim()),fee_pct:el('irp-fee').value,
-    buy_limit:ungroupAmount(el('irp-buy-limit').value.trim()) || null}; }
+  function payload() {
+    return {targets:rows(), cash_mode:el('irp-cash-mode').value, cash:ungroupAmount(el('irp-cash').value.trim()),
+      fee_pct:el('irp-fee').value, buy_limit:ungroupAmount(el('irp-buy-limit').value.trim()) || null,
+      band_pp:el('irp-band').value || '0', min_trade:ungroupAmount(el('irp-min-trade').value.trim()) || '0',
+      unmanaged:el('irp-unmanaged').value || null, price_mode:el('kr-order-price-mode').value};
+  }
+  function priceMode(savedMode) {
+    if (savedMode === 'current' || savedMode === 'best') return savedMode;
+    if (account.kind === 'irp' || account.read_only) return 'current';
+    try { return localStorage.getItem('kr-order-price-mode') === 'best' ? 'best' : 'current'; }
+    catch { return 'current'; }
+  }
+  function includeHoldings(targets, add) {
+    if (el('irp-unmanaged').value) return;
+    const known = new Set(targets.map(t=>t.symbol));
+    (account.holdings || []).forEach(p=>{if(!known.has(p.symbol))add({symbol:p.symbol,name:p.name,weight:0});});
+  }
   function restore(useDefaults = false) {
     const saved = useDefaults ? null : window.sharedSettings.get(draftKey);
     setTargetEntry(targetEntry, false);
@@ -113,18 +142,22 @@
     el('irp-targets').replaceChildren();
     el('irp-target-editors').replaceChildren();
     const targets = Array.isArray(saved?.targets) ? saved.targets.slice(0,targetLimit).filter(t=>t&&typeof t==='object') : window.ISA_TARGETS.targets.map(t=>({...t}));
-    const known = new Set(targets.map(t=>t.symbol));
-    (account.holdings || []).forEach(p=>{if(!known.has(p.symbol))targets.push({symbol:p.symbol,name:p.name,weight:0});});
-    if (!targets.length) targets.push({});
-    targets.forEach(addRow);
     if (!useDefaults) {
-      el('irp-cash-mode').value = ['deposit','amount','simulation'].includes(saved?.cash_mode) ? saved.cash_mode : 'deposit';
-      el('irp-cash').value = groupAmount(saved?.cash ?? 0);
+      el('irp-cash-mode').value = cashModes.includes(saved?.cash_mode) ? saved.cash_mode : 'deposit';
+      controls();
+      el('irp-cash').value = saved?.cash_mode === 'percent' ? (saved.cash ?? 100) : groupAmount(saved?.cash ?? 0);
       el('irp-buy-limit').value = groupAmount(saved?.buy_limit ?? '');
       el('irp-fee').value = saved?.fee_pct ?? '0.02';
+      el('irp-band').value = saved?.band_pp ?? '0';
+      el('irp-min-trade').value = groupAmount(saved?.min_trade ?? '0');
+      el('irp-unmanaged').value = ['ignore','sell'].includes(saved?.unmanaged) ? saved.unmanaged : '';
+      el('kr-order-price-mode').value = priceMode(saved?.price_mode);
     }
+    includeHoldings(targets, target => targets.push(target));
+    if (!targets.length) targets.push({});
+    targets.forEach(addRow);
     controls(); invalidate();
-    el('irp-message').textContent = saved ? '서버에 저장한 설정을 불러왔습니다.' : '기본 목표 비중을 적용했습니다. 추가 보유 종목은 0%로 표시합니다.';
+    el('irp-message').textContent = saved ? '서버에 저장한 설정을 불러왔습니다.' : '기본 목표 비중을 적용했습니다.';
   }
   window.renderIrpPlanner = async data => {
     const renderRequest=++renderId;
@@ -141,6 +174,9 @@
     const key = `balance.${data.kind}.draft.v1.${data.env}.${data.account}`;
     account = data;
     root.setAttribute('aria-label', `${names[data.kind]} 리밸런싱 비교`);
+    const readOnly = data.kind === 'irp' || data.read_only;
+    el('irp-price-mode-label').textContent = readOnly ? '비교 가격' : '주문 가격';
+    el('irp-limit-price-title').textContent = readOnly ? '참고 지정가' : '주문 지정가';
     el('irp-defaults').hidden = false;
 
     if (draftKey !== key) {
@@ -149,8 +185,7 @@
       el('irp-no-sell').checked = false;
       restore();
     } else {
-      const known = new Set(rows().map(t=>t.symbol));
-      data.holdings.forEach(p=>{if(!known.has(p.symbol))addRow({symbol:p.symbol,name:p.name,weight:0});});
+      includeHoldings(rows(), addRow);
       invalidate();
     }
     showCashBasis(data);
@@ -160,6 +195,7 @@
   function render(result, draft) {
     el('irp-results').hidden = false;
     window.krOrderUI?.ready(account,draft,result);
+    const readOnly = account.kind === 'irp' || account.read_only;
     const sellCount = result.rows.filter(row => row.trade_qty < 0).length;
     const buyCount = result.rows.filter(row => row.trade_qty > 0).length;
     el('kr-stat-total').textContent = money(result.total);
@@ -183,15 +219,20 @@
     const comparisonBasis = [
       result.simulation ? '입금 예정 금액을 가정한 비교' : '조회 잔고 기준 비교',
       result.no_sell && '매도 없이 매수만',
+      result.ignored_symbols?.length && `목표 외 보유 종목 ${result.ignored_symbols.length}개 제외`,
       new Date(result.as_of).toLocaleString('ko-KR'),
-      !account.read_only && !result.simulation && '최종 주문 조건은 확인창에서 확인하세요.',
+      readOnly && (result.price_mode === 'best' ? '상대 1호가 참고 지정가' : '현재가 참고 지정가'),
+      readOnly && '수량과 예상 거래금액은 현재가 기준이며 지정가는 참고용입니다.',
+      !readOnly && !result.simulation && '최종 주문 조건은 확인창에서 확인하세요.',
     ];
     el('irp-result-basis').textContent = comparisonBasis.filter(Boolean).join(' · ');
     const rows = result.rows.map(row => {
-      const note = row.excluded_buy_qty ? `매수 제외 ${row.excluded_buy_qty}주` : '';
+      const note = row.excluded_buy_qty ? `매수 제외 ${row.excluded_buy_qty}주` : row.note;
+      const limitPrice = readOnly ? row.reference_price : result.simulation ? null : row.price;
       return {...row, label: row.name, current_weight: Number(row.current_pct) / 100,
         target_weight: Number(row.weight) / 100, post_weight: Number(row.after_pct) / 100,
-        limit_price: account.read_only || result.simulation ? null : row.price, trade_amount: row.amount, note};
+        limit_price: limitPrice, limit_price_label: readOnly ? '참고 지정가' : undefined,
+        trade_amount: row.amount, note};
     });
     const chartRows = rows.map(row => ({symbol: row.symbol, label: row.label, current: row.current_weight,
       target: row.target_weight, after: row.post_weight}));
@@ -205,12 +246,11 @@
     el('kr-trade-count').textContent = `${sellCount + buyCount}종목`;
     el('kr-estimated-fees').textContent = money(result.fees);
     renderOrderRows(rows, el('irp-trades'), money);
-    const manual = !['domestic','isa','pension'].includes(account.kind);
-    const sequence = manual && sellCount && buyCount
+    const sequence = readOnly && sellCount && buyCount
       ? ' 한투 앱에서 매도를 먼저 하고, 매도대금이 주문가능금액에 들어오면 매수하세요.' : '';
     const amount = result.no_sell ? '사용할 현금' : '현금(매도대금 포함)';
     el('irp-message').textContent = (result.adjusted ? `${amount}이나 매수 한도에 맞춰 일부 매수 수량을 줄였습니다.`
-      : manual ? '비교가 완료됐습니다. 실제 매매는 한투 앱에서 진행하세요.'
+      : readOnly ? '비교가 완료됐습니다. 실제 매매는 한투 앱에서 진행하세요.'
         : '비교가 완료됐습니다. 주문 계획 아래에서 리밸런싱을 실행할 수 있습니다.') + sequence;
   }
   async function compare(save) {
@@ -219,9 +259,14 @@
     const data = payload();
     const draft = {...data, no_sell:el('irp-no-sell').checked};
     const wholeWon = value => isAmount(value) && Number.isInteger(Number(value)) && Number(value) <= 1e12;
-    if ((data.cash_mode !== 'deposit' && !wholeWon(data.cash))
-        || (data.buy_limit !== null && !wholeWon(data.buy_limit))) {
-      el('irp-message').textContent = '사용 금액과 총매수 한도를 0원 이상 1조 원 이하의 정수로 입력하세요.';
+    const percent = value => isAmount(value) && Number(value) <= 100;
+    if ((['amount','simulation'].includes(data.cash_mode) && !wholeWon(data.cash))
+        || (data.buy_limit !== null && !wholeWon(data.buy_limit)) || !wholeWon(data.min_trade)) {
+      el('irp-message').textContent = '사용 금액, 총매수 한도, 최소 거래금액은 0원부터 1조 원까지 1원 단위로 입력하세요.';
+      return;
+    }
+    if ((data.cash_mode === 'percent' && !percent(data.cash)) || !percent(data.band_pp)) {
+      el('irp-message').textContent = '사용 비율과 허용 비중 오차는 0부터 100까지 입력하세요.';
       return;
     }
     const requested = revision;
@@ -259,14 +304,15 @@
       setTargetStatus(targetEntry, '');
       return;
     }
-    if (target === el('irp-no-sell')) return;
-    if (target === el('irp-cash') || target === el('irp-buy-limit')) formatAmountInput(target);
+    if (target === el('irp-no-sell') || target === el('kr-order-price-mode')) return;
+    if ((target === el('irp-cash') && target.type === 'text') || target === el('irp-buy-limit')
+        || target === el('irp-min-trade')) formatAmountInput(target);
     invalidate();total();controls();
   });
   el('irp-form').addEventListener('change', ({target}) => {
-    if (isTargetEntryInput(target)) return;
+    if (loading || isTargetEntryInput(target)) return;
     controls();
-    if (target === el('irp-no-sell')) {
+    if (target === el('irp-no-sell') || target === el('kr-order-price-mode')) {
       compare(false);
       return;
     }

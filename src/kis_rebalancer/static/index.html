@@ -137,6 +137,22 @@
       </ol>
       <p class="muted">키 없이 화면만 먼저 보려면 터미널에서 <code>.venv/bin/rebalance ui --demo</code>를 실행하세요.</p>
       <button id="setup-retry" class="btn">다시 확인</button>
+      <form id="us-connect" class="account-connect-form" method="post" autocomplete="off" aria-label="미국주식 계좌 연결" hidden>
+        <label class="editor-field">계좌번호
+          <input id="us-connect-account" class="input" type="text" inputmode="numeric" maxlength="11" pattern="[0-9]{8}\-?01" placeholder="12345678-01" required>
+        </label>
+        <label class="editor-field">거래 환경
+          <select id="us-connect-env" class="input"><option value="mock">모의투자</option><option value="real">실전투자</option></select>
+        </label>
+        <label class="editor-field">App Key
+          <input id="us-connect-key" class="input" type="password" maxlength="512" spellcheck="false" required>
+        </label>
+        <label class="editor-field">App Secret
+          <input id="us-connect-secret" class="input" type="password" maxlength="512" spellcheck="false" required>
+        </label>
+        <div id="us-connect-error" class="callout danger" role="alert" hidden></div>
+        <button id="us-connect-submit" class="btn primary" type="submit">미국주식 계좌 연결</button>
+      </form>
     </section>
 
     <section id="plan-view" class="workspace-view" aria-label="미국주식 리밸런싱 계획" hidden>
@@ -181,7 +197,7 @@
             <div class="weights-total"><span>종목 비중 합계 <strong id="weight-total">—</strong></span><span>현금 목표 <strong id="target-cash-weight">—</strong></span></div>
             <div class="cash-controls">
               <label class="editor-field" for="cash-mode"><span>현금 사용 방식</span>
-                <select id="cash-mode" class="input"><option value="all">전액 사용</option><option value="amount">금액 지정 (USD)</option><option value="percent">비율 지정 (%)</option></select>
+                <select id="cash-mode" class="input"><option value="all">전액 사용</option><option value="amount">금액 지정 (USD)</option><option value="percent">비율 지정 (%)</option><option value="simulation">입금 예정 금액으로 가상 비교 (USD)</option></select>
               </label>
               <label id="cash-value-field" class="editor-field" for="cash-value" hidden><span id="cash-value-label">사용 금액 (USD)</span>
                 <input id="cash-value" class="input" type="text" min="0" step="0.01" inputmode="decimal" value="0">
@@ -212,7 +228,7 @@
                     <button id="us-target-confirm" class="btn small" type="button">추가</button>
                   </div>
                   <p id="us-target-status" class="target-status" role="status"></p>
-                  <p id="us-target-help" class="target-help">목표에서 삭제한 보유 종목은 미관리 종목 설정에 따라 계산에서 제외되거나 매도 계획에 포함됩니다.<span id="us-demo-ticker-help" hidden> 데모에서는 QQQ, VOO, GLD를 추가해 볼 수 있습니다.</span></p>
+                  <p id="us-target-help" class="target-help">목표에서 삭제한 보유 종목은 아래 ‘목표 밖 보유 종목’ 설정을 따릅니다.<span id="us-demo-ticker-help" hidden> 데모에서는 QQQ, VOO, GLD를 추가해 볼 수 있습니다.</span></p>
                 </section>
                 <section class="advanced-section" aria-labelledby="us-comparison-heading">
                   <h3 id="us-comparison-heading">비교 옵션</h3>
@@ -222,6 +238,32 @@
                       <input id="no-sell" type="checkbox">
                       <span class="switch-track"><span class="switch-thumb"></span></span>
                       <span>매도 없이 매수만</span>
+                    </label>
+                  </div>
+                  <div class="advanced-option-fields">
+                    <label class="editor-field"><span>예상 매매 비용률 (%)</span>
+                      <input id="us-fee" class="input" type="number" inputmode="decimal" min="0" max="1" step="any" placeholder="설정 파일 기본값">
+                    </label>
+                    <label class="editor-field"><span>허용 비중 오차 (%p)</span>
+                      <input id="us-band" class="input" type="number" inputmode="decimal" min="0" max="100" step="any" placeholder="설정 파일 기본값">
+                    </label>
+                    <label class="editor-field"><span>최소 거래금액 (USD)</span>
+                      <input id="us-min-trade" class="input" type="text" inputmode="decimal" placeholder="설정 파일 기본값">
+                    </label>
+                    <label class="editor-field"><span>목표 밖 보유 종목</span>
+                      <select id="us-unmanaged" class="input">
+                        <option value="">설정 파일 기본값</option>
+                        <option value="require">목표 목록에 모두 포함</option>
+                        <option value="ignore">비교에서 제외</option>
+                        <option value="sell">목표 비중 0%로 처리</option>
+                      </select>
+                    </label>
+                    <label class="editor-field"><span>주문 가격</span>
+                      <select id="us-order-price-mode" class="input">
+                        <option value="offset">설정 파일 지정가</option>
+                        <option value="current">현재가 지정가</option>
+                        <option value="best">상대 1호가 지정가</option>
+                      </select>
                     </label>
                   </div>
                 </section>
@@ -380,8 +422,11 @@
         <h2 id="account-empty-title">계좌 연결 전</h2>
         <p id="account-empty-message"></p>
         <form id="pension-connect" class="account-connect-form" method="post" autocomplete="off" aria-labelledby="account-empty-title" hidden>
-          <label class="editor-field">연금저축 계좌번호
-            <input id="pension-connect-account" class="input" type="text" inputmode="numeric" maxlength="11" pattern="[0-9]{8}\-?22" placeholder="12345678-22" required>
+          <label class="editor-field">계좌번호
+            <input id="pension-connect-account" class="input" type="text" inputmode="numeric" maxlength="11" pattern="[0-9]{8}\-?[0-9]{2}" placeholder="12345678-01" required>
+          </label>
+          <label id="pension-connect-env-field" class="editor-field" hidden>거래 환경
+            <select id="pension-connect-env" class="input"><option value="mock">모의투자</option><option value="real">실전투자</option></select>
           </label>
           <label class="editor-field">App Key
             <input id="pension-connect-key" class="input" type="password" maxlength="512" spellcheck="false" required>
@@ -435,8 +480,8 @@
               <div id="irp-targets" class="weight-inputs"></div>
               <div class="weights-total"><span>종목 비중 합계 <strong id="irp-weight-total">0%</strong></span><span>현금 목표 <strong id="irp-cash-weight">100%</strong></span></div>
               <div class="cash-controls">
-                <label class="editor-field"><span>현금 사용 방식</span><select id="irp-cash-mode" class="input"><option value="deposit">D+2 정산예수금 전액</option><option value="amount">D+2 정산예수금 중 금액 지정</option><option value="simulation">입금 예정 금액으로 가상 비교</option></select></label>
-                <label id="irp-cash-field" class="editor-field" hidden><span>계산에 포함할 총현금 (원)</span><input id="irp-cash" class="input" type="text" inputmode="numeric" value="0"></label>
+                <label class="editor-field"><span>현금 사용 방식</span><select id="irp-cash-mode" class="input"><option value="deposit">D+2 정산예수금 전액</option><option value="amount">D+2 정산예수금 중 금액 지정</option><option value="percent">D+2 정산예수금 중 비율 지정 (%)</option><option value="simulation">입금 예정 금액으로 가상 비교</option></select></label>
+                <label id="irp-cash-field" class="editor-field" hidden><span id="irp-cash-value-label">계산에 포함할 총현금 (원)</span><input id="irp-cash" class="input" type="text" inputmode="numeric" value="0"></label>
                 <label class="editor-field"><span>총매수 한도 (원)</span><input id="irp-buy-limit" class="input" type="text" inputmode="numeric" placeholder="제한 없음"></label>
                 <div id="irp-deposit-note" class="cash-preview" aria-live="polite"></div>
               </div>
@@ -461,7 +506,7 @@
                       <button id="irp-target-confirm" class="btn small" type="button">추가</button>
                     </div>
                     <p id="irp-target-status" class="target-status" role="status"></p>
-                    <p id="irp-target-help" class="target-help">보유 중인 종목은 목표 목록에 포함해야 합니다. 전량 매도 목표로 설정하려면 비중을 0%로 입력하세요.</p>
+                    <p id="irp-target-help" class="target-help">목표에서 삭제한 보유 종목은 아래 ‘목표 밖 보유 종목’ 설정을 따릅니다.</p>
                   </section>
                   <section class="advanced-section" aria-labelledby="irp-comparison-heading">
                     <h3 id="irp-comparison-heading">비교 옵션</h3>
@@ -473,9 +518,30 @@
                         <span>매도 없이 매수만</span>
                       </label>
                     </div>
-                    <label class="editor-field advanced-option"><span>예상 매매 비용률 (%)</span>
-                      <input id="irp-fee" type="number" class="input" min="0" max="1" step="0.001" value="0.02">
-                    </label>
+                    <div class="advanced-option-fields">
+                      <label class="editor-field"><span>예상 매매 비용률 (%)</span>
+                        <input id="irp-fee" class="input" type="number" inputmode="decimal" min="0" max="1" step="any" value="0.02">
+                      </label>
+                      <label class="editor-field"><span>허용 비중 오차 (%p)</span>
+                        <input id="irp-band" class="input" type="number" inputmode="decimal" min="0" max="100" step="any" placeholder="0">
+                      </label>
+                      <label class="editor-field"><span>최소 거래금액 (원)</span>
+                        <input id="irp-min-trade" class="input" type="text" inputmode="numeric" placeholder="0">
+                      </label>
+                      <label class="editor-field"><span>목표 밖 보유 종목</span>
+                        <select id="irp-unmanaged" class="input">
+                          <option value="">목표 목록에 모두 포함</option>
+                          <option value="ignore">비교에서 제외</option>
+                          <option value="sell">목표 비중 0%로 처리</option>
+                        </select>
+                      </label>
+                      <label class="editor-field"><span id="irp-price-mode-label">주문 가격</span>
+                        <select id="kr-order-price-mode" class="input">
+                          <option value="current">현재가 지정가</option>
+                          <option value="best">상대 1호가 지정가</option>
+                        </select>
+                      </label>
+                    </div>
                   </section>
                 </div>
               </details>
@@ -540,7 +606,7 @@
                 <th class="num">보유 수량</th>
                 <th class="weight-col">현재 / 목표 비중</th>
                 <th>주문 수량</th>
-                <th class="num">주문 지정가</th>
+                <th class="num" id="irp-limit-price-title">주문 지정가</th>
                 <th class="num">예상 거래금액</th>
                 <th class="num">거래 후 비중</th>
               </tr>
@@ -555,12 +621,6 @@
           <div id="kr-action-title" class="order-action-title"></div>
           <div id="kr-order-message" role="status" class="muted small"></div>
         </div>
-        <label class="order-price-mode"><span>주문 가격</span>
-          <select id="kr-order-price-mode" class="input">
-            <option value="current">현재가 지정가</option>
-            <option value="best">상대 1호가 · 바로 체결</option>
-          </select>
-        </label>
         <button id="kr-order-prepare" class="btn primary order-action-button" type="button" disabled>리밸런싱 실행…</button>
       </div>
 

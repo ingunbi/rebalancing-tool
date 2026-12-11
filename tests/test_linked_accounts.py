@@ -55,6 +55,13 @@ class FakeClient:
             raise item
         return item
 
+    def get_all(self, path, tr_id, params):
+        self.calls.append((path, tr_id, params, None))
+        item = self.pages.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
 
 def provider_with(path, pages):
     clients = []
@@ -105,6 +112,63 @@ def test_pension_connection_requires_login_and_persists_only_verified_credential
     assert len(clients) == 1
     connected = json.loads(app.handle("GET", "/api/accounts/pension", headers).body)
     assert connected["configured"] and connected["account"] == "55****44-22" and not connected.get("can_connect")
+
+
+@pytest.mark.parametrize("kind,product,env,balance_path", [
+    ("us", "01", "real", "/uapi/overseas-stock/v1/trading/inquire-balance"),
+    ("domestic", "01", "mock", BALANCE_PATH),
+    ("isa", "01", "real", BALANCE_PATH),
+    ("irp", "29", "real", PENSION_BALANCE_PATH),
+])
+def test_first_account_connections_share_auth_and_validate_the_correct_read_api(
+        tmp_path, kind, product, env, balance_path):
+    path = tmp_path / "setup.env"
+    original = "# Existing configuration is kept\n"
+    path.write_text(original)
+    account = f"11223344-{product}"
+    payload = {"account": account, "app_key": "FAKE_KEY", "app_secret": "FAKE_SECRET"}
+    if kind in ("us", "domestic"):
+        payload["env"] = env
+    page = (([], {}) if kind == "us" else
+            ({"output1": [], "output2": [{"dnca_tot_amt": "0", "tot_evlu_amt": "0"}]}, {}))
+    provider, clients = provider_with(path, [page])
+    auth = PasswordAuth(hash_password("test password"))
+    app = web.WebApp(targets_path=tmp_path / "targets.yaml", broker_factory=web.kis_factory(path),
+                     account_provider=provider, token="test", allowed_hosts={HOST}, auth=auth)
+    endpoint = f"/api/accounts/{kind}/connect"
+    status_endpoint = "/api/status" if kind == "us" else f"/api/accounts/{kind}"
+    body = json.dumps(payload).encode()
+    headers = {"Host": HOST, "Origin": f"http://{HOST}", "X-Rebalancer-Token": "test"}
+    assert app.handle("POST", endpoint, headers, body).status == 401
+    headers["Cookie"] = f"{COOKIE_NAME}={auth.login('test password')}"
+    assert app.handle("POST", endpoint, {**headers, "X-Rebalancer-Token": "wrong"}, body).status == 403
+    assert json.loads(app.handle("GET", status_endpoint, headers).body)["can_connect"]
+    assert path.read_text() == original and not clients
+
+    response = app.handle("POST", endpoint, headers, body)
+    assert response.status == 200 and json.loads(response.body) == {"account": f"11****44-{product}"}
+    (client,) = clients
+    [(checked_path, _, params, _)] = client.calls
+    assert checked_path == balance_path and params["ACNT_PRDT_CD"] == product
+    assert (client.credentials.env, client.credentials.account_no) == (env, "11223344")
+    assert config.read_account_credentials(path, kind) == client.credentials
+    assert path.read_text().startswith(original) and path.stat().st_mode & 0o777 == 0o600
+    old_content = path.read_bytes()
+    assert app.handle("POST", endpoint, headers, body).status == 400
+    assert path.read_bytes() == old_content and len(clients) == 1
+
+
+def test_signed_in_demo_never_accepts_connection_credentials(tmp_path):
+    path = tmp_path / "unused.env"
+    auth = PasswordAuth(hash_password("test password"))
+    app = web.WebApp(targets_path=tmp_path / "targets.yaml", broker_factory=web.demo_factory(),
+                     account_provider=AccountProvider(path, demo=True), token="test", allowed_hosts={HOST}, auth=auth)
+    headers = {"Host": HOST, "Origin": f"http://{HOST}", "X-Rebalancer-Token": "test",
+               "Cookie": f"{COOKIE_NAME}={auth.login('test password')}"}
+    for kind in AccountProvider.connection_kinds:
+        payload = b'{"account":"11223344-01","app_key":"FAKE","app_secret":"FAKE","env":"mock"}'
+        assert app.handle("POST", f"/api/accounts/{kind}/connect", headers, payload).status == 403
+    assert not path.exists()
 
 
 # ------------------------------------------------------------------ 설정
@@ -221,6 +285,14 @@ def test_isa_uses_its_own_account_and_not_the_domestic_one(tmp_path):
     assert client.credentials.app_key == "ISA_TEST_KEY"
     assert client.calls[0][2]["CANO"] == "88889999"
     assert result["status"] == "ok" and result["holdings"] == [] and result["totals"]["deposit"] == "500000"
+
+
+def test_isa_without_supported_order_product_can_still_read_balances(tmp_path):
+    page = ({"output1": [], "output2": [{"dnca_tot_amt": "0", "tot_evlu_amt": "0"}]}, {})
+    provider, clients = provider_with(write_env(tmp_path, {**ISA, "KIS_ISA_ACCOUNT": "88889999-02"}), [page])
+    result = provider.snapshot("isa")
+    assert result["configured"] and result["read_only"]
+    assert clients[0].calls[0][2]["ACNT_PRDT_CD"] == "02"
 
 
 def test_unconfigured_linked_accounts_never_open_a_client(tmp_path):

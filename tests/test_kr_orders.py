@@ -164,6 +164,19 @@ def test_preparing_buy_only_replaces_sell_plan_and_uses_cash_only(rig, kind):
     assert kind not in service.plans and 'submit' not in broker.calls
 
 
+def test_prepare_keeps_percentage_reserve_and_filters_omitted_holdings_with_min_trade(rig):
+    service, provider, broker, _ = rig
+    provider.balance['totals']['cash_d2'] = '100001'
+    provider.balance['holdings'] = [{'symbol': '111111', 'qty': '1'}]
+    draft = {**DRAFT, 'cash_mode': 'percent', 'cash': '50', 'fee_pct': 0,
+             'unmanaged': 'sell', 'min_trade': 15000}
+    plan = service.prepare('domestic', draft)
+    assert Decimal(plan['cash']) == 50000 and Decimal(plan['reserve']) == 50001
+    assert Decimal(plan['buy_budget']) == 50000
+    assert [(row['symbol'], row['side'], row['qty']) for row in plan['rows']] == [('411060', 'buy', 5)]
+    assert 'submit' not in broker.calls
+
+
 class Client:
     creds=Credentials('real','key','secret','12345678','01')
     def __init__(self,outputs):self.outputs=iter(outputs);self.calls=[]

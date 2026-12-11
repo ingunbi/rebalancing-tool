@@ -43,13 +43,28 @@ class Credentials:
 
 def load_credentials(env_file: str | Path | None = None) -> Credentials:
     load_dotenv(env_file or ".env", override=False)
-    env = os.getenv("KIS_ENV", "mock").strip().lower()
+    return _overseas_credentials(os.getenv)
+
+
+def read_overseas_credentials(env_file: str | Path | None = None) -> Credentials:
+    """웹 연결 전후에 .env를 다시 읽으며 프로세스 환경에는 쓰지 않습니다."""
+    values = dotenv_values(env_file or ".env")
+    return _overseas_credentials(lambda key, default="": os.getenv(key, values.get(key, default) or ""))
+
+
+def read_mock_sell_tr_id(env_file: str | Path) -> str:
+    values = dotenv_values(env_file, interpolate=False)
+    return (os.getenv("KIS_MOCK_SELL_TR_ID", values.get("KIS_MOCK_SELL_TR_ID") or "")).strip()
+
+
+def _overseas_credentials(read) -> Credentials:
+    env = read("KIS_ENV", "mock").strip().lower()
     if env not in ("real", "mock"):
         raise ConfigError("KIS_ENV 는 real 또는 mock 이어야 합니다.")
 
-    app_key = os.getenv("KIS_APP_KEY", "").strip()
-    app_secret = os.getenv("KIS_APP_SECRET", "").strip()
-    account = os.getenv("KIS_ACCOUNT", "").strip()
+    app_key = read("KIS_APP_KEY", "").strip()
+    app_secret = read("KIS_APP_SECRET", "").strip()
+    account = read("KIS_ACCOUNT", "").strip()
     missing = [n for n, v in [("KIS_APP_KEY", app_key), ("KIS_APP_SECRET", app_secret), ("KIS_ACCOUNT", account)] if not v]
     if missing:
         raise ConfigError(f".env 에 {', '.join(missing)} 값이 없습니다. .env.example 을 참고하세요.")
@@ -75,7 +90,7 @@ def load_domestic_credentials(env_file: str | Path | None = None) -> Credentials
     fields = ("KIS_DOMESTIC_APP_KEY", "KIS_DOMESTIC_APP_SECRET", "KIS_DOMESTIC_ACCOUNT")
     app_key, app_secret, account = (read(name) for name in fields)
     if not any((app_key, app_secret, account)):
-        return load_credentials(env_file)
+        return read_overseas_credentials(env_file)
     missing = [name for name, value in zip(fields, (app_key, app_secret, account)) if not value]
     if missing:
         raise ConfigError(f"국내 계좌 설정에 {', '.join(missing)} 값이 없습니다. 국내 키·시크릿·계좌번호를 모두 입력해 주세요.")
@@ -151,7 +166,36 @@ def linked_credentials(kind: str, app_key: str, app_secret: str, account: str) -
     return Credentials("real", app_key, app_secret, match.group(1), code)
 
 
+GENERAL_ACCOUNT_PREFIX = {"us": "KIS", "domestic": "KIS_DOMESTIC"}
+
+
+def account_connection_credentials(kind: str, app_key: str, app_secret: str, account: str,
+                                   env: str | None = None) -> Credentials:
+    if kind in LINKED_ACCOUNTS:
+        if env not in (None, "real"):
+            raise ConfigError("이 계좌는 실전 환경으로 연결해 주세요.")
+        return linked_credentials(kind, app_key, app_secret, account)
+    if env not in ("real", "mock"):
+        raise ConfigError("실전 또는 모의 환경을 선택해 주세요.")
+    match = re.fullmatch(r"(\d{8})-?(01)", account)
+    if not match:
+        raise ConfigError("일반계좌의 계좌번호를 '12345678-01' 형식으로 입력해 주세요.")
+    return Credentials(env, app_key, app_secret, match.group(1), match.group(2))
+
+
+def read_account_credentials(env_file: str | Path, kind: str) -> Credentials | None:
+    if kind == "us":
+        return read_overseas_credentials(env_file)
+    if kind == "domestic":
+        return load_domestic_credentials(env_file)
+    return load_linked_credentials(env_file, kind)
+
+
 def save_linked_credentials(env_file: str | Path, kind: str, credentials: Credentials) -> None:
+    save_account_credentials(env_file, kind, credentials)
+
+
+def save_account_credentials(env_file: str | Path, kind: str, credentials: Credentials) -> None:
     path = Path(env_file).resolve()
 
     def read() -> bytes | None:
@@ -162,13 +206,18 @@ def save_linked_credentials(env_file: str | Path, kind: str, credentials: Creden
 
     original = read()
     try:
-        existing = load_linked_credentials(path, kind)
+        existing = read_account_credentials(path, kind)
     except ConfigError:
         existing = None  # A verified registration can repair an incomplete entry.
     if existing is not None:
-        raise ConfigError(f"이미 {LINKED_ACCOUNTS[kind].label} 계좌가 연결돼 있습니다. 화면을 새로고침해 확인하세요.")
-    fields = linked_account_fields(kind)
+        raise ConfigError("이미 계좌가 연결돼 있습니다. 화면을 새로고침해 확인하세요.")
     values = credentials.app_key, credentials.app_secret, f"{credentials.account_no}-{credentials.product_code}"
+    if kind in GENERAL_ACCOUNT_PREFIX:
+        prefix = GENERAL_ACCOUNT_PREFIX[kind]
+        fields = (f"{prefix}_APP_KEY", f"{prefix}_APP_SECRET", f"{prefix}_ACCOUNT", f"{prefix}_ENV")
+        values = (*values, credentials.env)
+    else:
+        fields = linked_account_fields(kind)
     temp = None
     try:
         with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".kis-env-", delete=False) as stream:
@@ -176,7 +225,7 @@ def save_linked_credentials(env_file: str | Path, kind: str, credentials: Creden
             stream.write(original or b"")
         for field, value in zip(fields, values):
             set_key(temp, field, value, encoding="utf-8")
-        if load_linked_credentials(temp, kind) != credentials:
+        if read_account_credentials(temp, kind) != credentials:
             raise ConfigError("계좌 설정을 저장하지 못했습니다. 키와 시크릿의 형식을 확인하세요.")
         os.chmod(temp, 0o600)
         with temp.open("rb") as stream:

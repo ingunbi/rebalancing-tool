@@ -133,6 +133,13 @@ test('all five accounts share the advanced editor layout and target actions', as
       await expect(advanced.locator('.advanced-actions button')).toHaveText([
         '기본 종목·비중 불러오기', '+ 종목 추가',
       ]);
+      await expect(advanced.locator('.advanced-option-fields label > span')).toHaveText([
+        '예상 매매 비용률 (%)',
+        '허용 비중 오차 (%p)',
+        us ? '최소 거래금액 (USD)' : '최소 거래금액 (원)',
+        '목표 밖 보유 종목',
+        view === 'irp' ? '비교 가격' : '주문 가격',
+      ]);
       await expect(rows.first().locator('.editor-field')).toHaveCount(2);
 
       await limit.fill('1234');
@@ -153,6 +160,83 @@ test('all five accounts share the advanced editor layout and target actions', as
       await rows.last().getByRole('button', { name: /삭제/ }).click();
       await expect(rows).toHaveCount(count);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+    });
+  }
+
+  expect(unexpectedRequests).toEqual([]);
+});
+
+test('US demo compares a hypothetical deposit without enabling execution and restores comparison settings', async ({ page, baseURL }) => {
+  const unexpectedRequests = await openDemo(page, baseURL, 'us');
+  const editor = page.locator('#preferences-form');
+  const advanced = editor.locator('#us-advanced');
+  const cashMode = editor.getByRole('combobox', { name: '현금 사용 방식' });
+  const cash = editor.locator('#cash-value');
+  const minimum = editor.locator('#us-min-trade');
+  const status = editor.locator('#editor-message');
+
+  await cashMode.selectOption('simulation');
+  await cash.fill('123456.78');
+  await advanced.locator('summary').click();
+  await advanced.locator('#us-fee').fill('0.4');
+  await advanced.locator('#us-band').fill('1.5');
+  await minimum.fill('1000');
+  await advanced.locator('#us-order-price-mode').selectOption('best');
+  await editor.getByRole('button', { name: '저장하고 다시 비교', exact: true }).click();
+  await expect(status).toHaveText('설정을 저장하고 다시 비교했습니다.');
+  await expect(page.locator('#plan-meta')).toContainText('입금 예정 금액을 가정한 비교');
+  await expect(page.locator('#stat-cash-sub')).toContainText('가정 현금 $123,456.78');
+  await expect(page.locator('#execute')).toBeDisabled();
+
+  await page.reload();
+  await expect(page.locator('#plan-meta')).toContainText('입금 예정 금액을 가정한 비교', { timeout: 45_000 });
+  await expect(cashMode).toHaveValue('simulation');
+  await expect(cash).toHaveValue('123,456.78');
+  await advanced.locator('summary').click();
+  await expect(advanced.locator('#us-fee')).toHaveValue('0.4');
+  await expect(advanced.locator('#us-band')).toHaveValue('1.5');
+  await expect(minimum).toHaveValue('1,000');
+  await expect(advanced.locator('#us-order-price-mode')).toHaveValue('best');
+  await expect(page.locator('#execute')).toBeDisabled();
+  expect(unexpectedRequests).toEqual([]);
+});
+
+test('KR demo compares a percent of cash and respects the same trade band', async ({ page, baseURL }) => {
+  const unexpectedRequests = await openDemo(page, baseURL, 'domestic');
+  const editor = page.locator('#irp-form');
+  const advanced = editor.locator('#irp-advanced');
+  const results = page.locator('#irp-results');
+  const compare = editor.getByRole('button', { name: '이 설정으로 다시 비교', exact: true });
+  const tradeCount = results.locator('#kr-trade-count');
+
+  for (const view of ['domestic', 'isa', 'pension', 'irp']) {
+    await test.step(view, async () => {
+      const nav = page.locator(`.nav-link[data-view="${view}"]`);
+      if (view !== 'domestic') await nav.click();
+      await expect(nav).toHaveAttribute('aria-current', 'page');
+      await expect(results).toBeVisible();
+      const settled = Number((await page.locator('#kr-stat-cash').innerText()).replace(/[,원]/g, ''));
+      expect(settled).toBeGreaterThan(0);
+
+      await editor.getByRole('combobox', { name: '현금 사용 방식' }).selectOption('percent');
+      await editor.locator('#irp-cash').fill('50');
+      await expect(editor.locator('#irp-cash-value-label')).toContainText('%');
+      await compare.click();
+      await expect(results).toBeVisible();
+      await expect(page.locator('#kr-stat-cash-sub')).toContainText(`사용할 현금 ${Math.floor(settled / 2).toLocaleString('ko-KR')}원`);
+      await expect(tradeCount).not.toHaveText('0종목');
+
+      await advanced.locator('summary').click();
+      await advanced.locator('#irp-band').fill('100');
+      await compare.click();
+      await expect(tradeCount).toHaveText('0종목');
+
+      if (view === 'irp') {
+        await advanced.locator('#irp-band').fill('0');
+        await advanced.locator('#kr-order-price-mode').selectOption('best');
+        await expect(results.locator('#irp-result-basis')).toContainText('상대 1호가 참고 지정가');
+        await expect(page.locator('#kr-order-prepare')).toBeHidden();
+      }
     });
   }
 

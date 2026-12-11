@@ -17,8 +17,9 @@ from zoneinfo import ZoneInfo
 import requests
 
 from .config import (
-    LINKED_ACCOUNTS, ConfigError, Credentials, linked_account_fields, linked_credentials,
-    load_domestic_credentials as load_credentials, load_linked_credentials, save_linked_credentials,
+    LINKED_ACCOUNTS, ConfigError, Credentials, account_connection_credentials, linked_account_fields,
+    load_domestic_credentials as load_credentials, load_linked_credentials, read_account_credentials,
+    save_account_credentials,
 )
 from .kis_client import KISClient, KISError
 from .demo import DemoDomesticBroker
@@ -304,6 +305,7 @@ class AccountProvider:
     """
 
     kinds = ACCOUNT_KINDS
+    connection_kinds = ("us", *ACCOUNT_KINDS)
 
     def __init__(
         self, env_file: str | Path = ".env", demo: bool = False, *,
@@ -341,36 +343,55 @@ class AccountProvider:
             return {**base, "configured": False, "env": None, "account": None, "setup_message": str(exc)}, None
         return {
             **base, "configured": True, "env": credentials.env,
+            "read_only": base["read_only"] or (kind in ("domestic", "isa") and credentials.product_code != "01"),
             "account": credentials.masked_account, "setup_message": "",
         }, credentials
 
     def profiles(self) -> list[dict]:
         return [self._profile(kind)[0] for kind in self.kinds]
 
-    def connect_pension(self, data: dict) -> dict:
+    def connection_open(self, kind: str) -> bool:
+        if self.demo or kind not in self.connection_kinds:
+            return False
+        try:
+            return read_account_credentials(self.env_file, kind) is None
+        except ConfigError:
+            return True
+
+    def connect_account(self, kind: str, data: dict) -> dict:
         if self.demo:
-            raise ConfigError("데모 화면에서는 연금저축 계좌를 연결할 수 없습니다.")
+            raise ConfigError("데모 화면에서는 실제 계좌를 연결할 수 없습니다.")
+        if kind not in self.connection_kinds:
+            raise ConfigError("계좌 종류를 확인해 주세요.")
         fields = {"account", "app_key", "app_secret"}
-        if set(data) != fields or any(not isinstance(data[field], str) for field in fields):
-            raise ConfigError("연금저축 계좌번호, App Key, App Secret을 모두 입력해 주세요.")
+        if not fields <= data.keys() or data.keys() - (fields | {"env"}) or any(
+                not isinstance(value, str) for value in data.values()):
+            raise ConfigError("계좌번호, App Key, App Secret을 모두 입력해 주세요.")
         account, key, secret = (data[field].strip() for field in ("account", "app_key", "app_secret"))
         if not all(re.fullmatch(r"[!-~]{1,512}", value) for value in (key, secret)):
             raise ConfigError("App Key와 App Secret을 공백 없이 입력해 주세요.")
-        credentials = linked_credentials("pension", key, secret, account)
-        if self._profile("pension")[0]["configured"]:
-            raise ConfigError("이미 연금저축 계좌가 연결돼 있습니다. 화면을 새로고침해 확인하세요.")
+        credentials = account_connection_credentials(kind, key, secret, account, data.get("env"))
+        if not self.connection_open(kind):
+            raise ConfigError("이미 계좌가 연결돼 있습니다. 화면을 새로고침해 확인하세요.")
         try:
-            DomesticBalanceReader(credentials, client=self.client_factory(credentials)).read()
+            client = self.client_factory(credentials)
+            if kind == "us":
+                from .kis import KISOverseasBroker
+
+                KISOverseasBroker(credentials, client=client).positions()
+            else:
+                reader = PensionBalanceReader if kind == "irp" else DomesticBalanceReader
+                reader(credentials, client=client).read()
         except KISError as exc:
             if exc.tr_id == "tokenP":
-                raise ConfigError("한투 인증에 실패했습니다. 연금저축용 App Key와 App Secret을 확인해 주세요.") from None
-            raise ConfigError("한투에서 연금저축 잔고를 확인하지 못했습니다. 계좌번호와 해당 계좌의 API 키를 확인해 주세요.") from None
+                raise ConfigError("한투 인증에 실패했습니다. 해당 계좌의 App Key와 App Secret을 확인해 주세요.") from None
+            raise ConfigError("한투에서 잔고를 확인하지 못했습니다. 계좌번호와 해당 계좌의 API 키를 확인해 주세요.") from None
         except requests.RequestException:
             raise ConfigError("한투에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요.") from None
         try:
-            save_linked_credentials(self.env_file, "pension", credentials)
+            save_account_credentials(self.env_file, kind, credentials)
         except OSError:
-            raise ConfigError("서버에서 연금저축 연결 정보를 저장하지 못했습니다.") from None
+            raise ConfigError("서버에서 계좌 연결 정보를 저장하지 못했습니다.") from None
         return {"account": credentials.masked_account}
 
     def execution_client(self, kind):

@@ -1,12 +1,13 @@
 """웹 목표 비중·현금 예산 편집. 가짜 계좌만 사용하며 외부 API는 호출하지 않습니다."""
 
 import json
+from dataclasses import replace
 from decimal import Decimal as D
 
 import pytest
 
-from kis_rebalancer import preferences, web
-from kis_rebalancer.models import AccountSnapshot, Position
+from kis_rebalancer import preferences, rebalance, web
+from kis_rebalancer.models import AccountSnapshot, PlanRow, Position, Settings
 
 
 HOST = "127.0.0.1:8765"
@@ -29,6 +30,7 @@ class FakeBroker:
     def __init__(self):
         self.reads = 0
         self.quote_calls = []
+        self.book = {"bid": "24.00", "ask": "30.00"}
         self.positions = {
             "AAA": Position("AAA", "첫 종목", "NASD", 10, 10, D("10"), D("10")),
             "BBB": Position("BBB", "둘째 종목", "NYSE", 20, 20, D("20"), D("20")),
@@ -47,6 +49,10 @@ class FakeBroker:
 
     def open_orders(self):
         return []
+
+    def best_quote(self, symbol, exchange):
+        assert (symbol, exchange) == ("VOO", "AMEX")
+        return self.book
 
     def place_order(self, *args):
         raise AssertionError("설정/계획 테스트에서는 주문 단계에 들어가면 안 됩니다.")
@@ -183,6 +189,111 @@ def test_preview_applies_weights_and_cash_without_saving(env):
     assert result["preferences"] == edited()
     assert path.read_text(encoding="utf-8") == YAML
     assert not preferences.path_for(path).exists()
+
+
+def test_simulation_replaces_only_plan_cash_and_cannot_be_executed(env):
+    app, _, path = env
+    saved = edited("amount", "250.00")
+    ok(app, "POST", "/api/preferences", saved)
+    saved_path = preferences.path_for(path)
+    previous = saved_path.read_bytes()
+
+    plan = ok(app, "POST", "/api/plan", {"cash_usage": {"mode": "simulation", "value": "2000.00"}})
+    assert plan["simulation"] is True and plan["has_trades"] is True
+    assert plan["cash"] == 2000 and plan["total_value"] == 2500
+    assert D(plan["account_cash"]) == D("1000")
+    assert D(plan["account_total_value"]) == D("1500")
+    status, result = call(app, "POST", "/api/execute", {"plan_id": plan["plan_id"], "confirm": "yes"})
+    assert status == 400 and result["code"] == "simulation"
+    assert app.executions == {}
+    assert saved_path.read_bytes() == previous
+
+    actual = ok(app, "POST", "/api/plan", {})
+    assert actual["simulation"] is False and actual["preferences"] == saved
+    assert actual["cash"] == 250 and actual["plan_id"] != plan["plan_id"]
+
+
+def test_us_price_mode_and_fee_are_applied_before_trimming_buy_limit(env):
+    app, broker, _ = env
+    draft = {"symbols": ["VOO"], "weights": {"VOO": "100"}, "fee_pct": "1",
+             "cash_usage": {"mode": "amount", "value": "100"}, "buy_limit": "60"}
+    current = ok(app, "POST", "/api/plan", {**draft, "price_mode": "current"})
+    assert current["settings"]["fee_rate"] == .01
+    assert current["rows"][0]["limit_price"] == 25
+    assert current["rows"][0]["trade_qty"] == 2
+    best = ok(app, "POST", "/api/plan", {**draft, "price_mode": "best"})
+    assert best["price_mode"] == "best"
+    assert best["rows"][0]["limit_price"] == 30
+    assert best["rows"][0]["trade_qty"] == 1
+    assert D(str(best["buy_amount"])) * D("1.01") <= D("60")
+
+    broker.book = {"bid": "24.00", "ask": ""}
+    status, result = call(app, "POST", "/api/plan", {**draft, "price_mode": "best"})
+    assert status == 400 and "상대 1호가" in result["error"]
+    assert app.latest is None
+
+
+def test_us_advanced_overrides_persist_and_can_return_to_yaml_defaults(env):
+    app, _, path = env
+    chosen = {**edited(), "fee_pct": "0.13", "band_pp": "3.5", "min_trade": "250",
+              "unmanaged": "require", "price_mode": "current"}
+    saved = ok(app, "POST", "/api/preferences", chosen)
+    assert saved["price_mode"] == "current"
+    assert json.loads(preferences.path_for(path).read_bytes()) == chosen
+    plan = ok(app, "POST", "/api/plan", {})
+    assert plan["settings"]["fee_rate"] == .0013
+    assert plan["settings"]["band_pct"] == 3.5
+    assert plan["settings"]["min_trade_usd"] == 250
+    assert plan["settings"]["unmanaged"] == "require"
+    assert call(app, "POST", "/api/plan", {**custom_symbols(), "unmanaged": "require"})[0] == 400
+
+    cleared = ok(app, "POST", "/api/preferences",
+                 {"fee_pct": None, "band_pp": None, "min_trade": None, "unmanaged": None, "price_mode": "offset"})
+    assert cleared["weights"] == chosen["weights"] and cleared["cash_usage"] == chosen["cash_usage"]
+    default = ok(app, "POST", "/api/plan", {})
+    assert default["settings"]["fee_rate"] == .001
+    assert default["settings"]["min_trade_usd"] == 0
+    assert default["settings"]["unmanaged"] == "ignore"
+    assert default["price_mode"] == "offset"
+    assert path.read_text(encoding="utf-8") == YAML
+
+
+def test_large_cash_trim_matches_legacy_greedy_order(monkeypatch):
+    rows = [
+        PlanRow("AAA", "A", "NASD", D("1"), 0, D(".31"), D(0), 15000, 15000, limit_price=D("1.01")),
+        PlanRow("BBB", "B", "NYSE", D("1"), 0, D(".31"), D(0), 15000, 15000, limit_price=D("1.02")),
+        PlanRow("CCC", "C", "AMEX", D("4"), 0, D(".38"), D(0), 5000, 5000, limit_price=D("4.05")),
+    ]
+    cash, total, settings = D("25000"), D("50000"), Settings(fee_rate=D(".001"))
+    actual = [replace(row) for row in rows]
+    actual_warnings = []
+    actual_cash = rebalance.fit_buys_to_cash(actual, cash, total, settings, actual_warnings)
+
+    monkeypatch.setattr(rebalance, "_cash_trim_prefix", lambda *args: {})
+    expected_warnings = []
+    expected_cash = rebalance.fit_buys_to_cash(rows, cash, total, settings, expected_warnings)
+    assert actual_cash == expected_cash
+    assert actual == rows and actual_warnings == expected_warnings
+
+
+def test_extreme_simulation_does_not_trim_billions_of_shares_individually(env, monkeypatch):
+    app, _, _ = env
+    original = rebalance._buy_cost
+    calls = 0
+
+    def counted(row, fee):
+        nonlocal calls
+        calls += 1
+        assert calls <= 40, "simulation would trim shares one at a time"
+        return original(row, fee)
+
+    monkeypatch.setattr(rebalance, "_buy_cost", counted)
+    draft = {"symbols": ["VOO"], "weights": {"VOO": "100"}, "fee_pct": "1", "price_mode": "best",
+             "cash_usage": {"mode": "simulation", "value": "1000000000000"}}
+    plan = ok(app, "POST", "/api/plan", draft)
+    limit = D("30") * D("1.01")
+    assert plan["simulation"] is True
+    assert plan["rows"][0]["trade_qty"] == int((D("1000000000000") - 15) // limit)
 
 
 def test_save_is_separate_atomic_and_survives_new_app(env):

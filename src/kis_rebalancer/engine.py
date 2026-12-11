@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 from .broker import Broker
 from .models import CashUsage, OpenOrder, OrderResult, Plan, PlanRow, Settings, Side, Target
-from .rebalance import PlanError, build_plan, fit_buys_to_cash, validate_targets
+from .rebalance import PlanError, build_plan, fit_buys_to_cash, limit_price_for, validate_targets
 
 NY = ZoneInfo("America/New_York")
 
@@ -26,8 +26,8 @@ def _cash_budget(account_cash: Decimal, usage: CashUsage | None) -> Decimal:
     if not account_cash.is_finite() or account_cash < 0:
         raise PlanError("주문가능현금은 0 이상의 유한한 금액이어야 합니다.")
     usage = usage or CashUsage()
-    if usage.mode not in ("all", "amount", "percent"):
-        raise PlanError("현금 사용 방식은 all, amount, percent 중 하나여야 합니다.")
+    if usage.mode not in ("all", "amount", "percent", "simulation"):
+        raise PlanError("현금 사용 방식을 확인하세요.")
     if not usage.value.is_finite() or usage.value < 0:
         raise PlanError("현금 사용 값은 0 이상의 유한한 숫자여야 합니다.")
     if usage.mode == "all":
@@ -51,11 +51,15 @@ def make_plan(
     allow_sell: bool,
     cash_usage: CashUsage | None = None,
     buy_limit: Decimal | None = None,
+    price_mode: str = "offset",
 ) -> Plan:
     """잔고와 시세를 조회해서 계획을 만듭니다. 시세 조회가 실패한 보유 종목은 잔고의 현재가로 계산합니다."""
+    if price_mode not in ("offset", "current", "best"):
+        raise PlanError("주문 가격 방식을 확인하세요.")
     validate_targets(targets)
     snap = broker.snapshot(cash_reference=targets[0])
     account_cash = snap.cash
+    simulation = cash_usage is not None and cash_usage.mode == "simulation"
     if buy_limit == 0:
         cash_usage = CashUsage("amount", Decimal(0))
         buy_limit = None
@@ -76,10 +80,29 @@ def make_plan(
             quote_warnings.append(
                 f"{t.symbol} 시세 조회 실패, 잔고 조회의 현재가(${pos.price:,.2f})로 계산했습니다: {e}"
             )
-    plan = build_plan(snap, targets, settings, prices=prices, exchanges=exchanges, allow_sell=allow_sell, buy_limit=buy_limit)
+
+    def order_price(row: PlanRow) -> Decimal:
+        price = row.price
+        if price_mode == "best":
+            try:
+                book = broker.best_quote(row.symbol, row.exchange)
+                price = Decimal(str(book.get("ask" if row.trade_qty > 0 else "bid")))
+                if not price.is_finite() or price <= 0:
+                    raise ValueError
+            except Exception:
+                raise PlanError(f"{row.symbol} 상대 1호가를 확인하지 못했습니다. 장중에 다시 비교해 주세요.") from None
+        limit = limit_price_for(price, row.trade_qty > 0, Decimal(0))
+        if limit <= 0:
+            raise PlanError(f"{row.symbol} 지정가를 확인할 수 없습니다.")
+        return limit
+
+    plan = build_plan(snap, targets, settings, prices=prices, exchanges=exchanges, allow_sell=allow_sell,
+                      buy_limit=buy_limit, order_price=None if price_mode == "offset" else order_price)
     plan.account_cash = account_cash
-    plan.reserved_cash = account_cash - budget
+    plan.reserved_cash = Decimal(0) if simulation else account_cash - budget
     plan.sale_proceeds_only = sale_proceeds_only
+    plan.simulation = simulation
+    plan.price_mode = price_mode
     plan.warnings[:0] = quote_warnings
     return plan
 

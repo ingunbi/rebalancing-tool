@@ -44,7 +44,7 @@
   }
 
   function connect(data) {
-    if (data.kind !== current() || !Object.hasOwn(names, data.kind) || !data.configured) {
+    if (data.kind !== current() || !Object.hasOwn(names, data.kind) || !data.configured || data.read_only) {
       route();
       return;
     }
@@ -366,9 +366,6 @@
   }
 
   window.krOrderUI = { connect, invalidate, ready, refreshOpenOrders };
-  const priceMode = el('kr-order-price-mode');
-  try { if (['current', 'best'].includes(localStorage.getItem('kr-order-price-mode'))) priceMode.value = localStorage.getItem('kr-order-price-mode'); } catch {}
-  priceMode.onchange = () => { try { localStorage.setItem('kr-order-price-mode', priceMode.value); } catch {} };
   el('kr-order-prepare').onclick = prepare;
   el('kr-open-orders-refresh').onclick = refreshOpenOrders;
   el('kr-order-cancel').onclick = () => el('kr-order-dialog').close();

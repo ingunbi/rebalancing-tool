@@ -1,4 +1,4 @@
-"""리밸런싱 계산 (순수 함수, API 호출 없음).
+"""리밸런싱 계산.
 
 목표 수량을 정하는 계산은 다음과 같습니다.
     목표금액 = 총평가액 × 목표비율
@@ -10,7 +10,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal
 
 from .models import AccountSnapshot, Plan, PlanRow, Settings, Target
@@ -69,11 +69,13 @@ def build_plan(
     exchanges: Mapping[str, str] | None = None,
     allow_sell: bool = True,
     buy_limit: Decimal | None = None,
+    order_price: Callable[[PlanRow], Decimal] | None = None,
 ) -> Plan:
     """
     prices: 최신 시세 (없으면 잔고 조회의 현재가 사용). 보유하지 않은 목표 종목은 필수.
     exchanges: 보유하지 않은 목표 종목의 주문용 거래소 코드.
     allow_sell: False 이면 매수만 합니다 (예: 추가 입금분만 비중에 맞춰 넣고 싶을 때).
+    order_price: 별도 가격 방식을 선택했을 때 적용할 지정가 결정 함수.
     """
     prices = prices or {}
     exchanges = exchanges or {}
@@ -87,6 +89,8 @@ def build_plan(
 
     target_symbols = set(weights)
     ignored = [p for s, p in snapshot.positions.items() if s not in target_symbols]
+    if ignored and settings.unmanaged == "require":
+        raise PlanError("모든 보유 종목을 목표 목록에 포함해 주세요. 정리할 종목의 비중은 0%로 지정하세요.")
     if settings.unmanaged == "sell":
         for p in ignored:
             weights[p.symbol] = ZERO
@@ -140,7 +144,7 @@ def build_plan(
 
         r.trade_qty = trade
         if trade:
-            r.limit_price = limit_price_for(r.price, trade > 0, settings.limit_offset_pct)
+            r.limit_price = order_price(r) if order_price else limit_price_for(r.price, trade > 0, settings.limit_offset_pct)
 
     requested_buys = {row.symbol: row.trade_qty for row in rows if row.trade_qty > 0}
     est_cash_after = fit_buys_to_cash(rows, snapshot.cash, total, settings, warnings, buy_limit=buy_limit)
@@ -186,6 +190,46 @@ def affordable_buys(requests, budget, fee):
     return quantities
 
 
+def _cash_trim_prefix(rows: list[PlanRow], shortfall: Decimal, total: Decimal, fee: Decimal) -> dict[str, int]:
+    # Each successive trim for a row increases its marginal squared-error penalty
+    # by twice its price squared. Find a prefix of the same penalty order without
+    # visiting every share, then let the greedy loop finish and break any ties.
+    buys = [row for row in rows if row.trade_qty > 0]
+    if not buys or shortfall <= min(row.limit_price * (ONE + fee) for row in buys) * 10000:
+        return {}
+    steps = {}
+    for row in buys:
+        distance = row.price * row.post_qty - total * row.target_weight
+        penalty = row.price * (row.price - 2 * distance)
+        increment = 2 * row.price * row.price
+        unit_cost = row.limit_price * (ONE + fee)
+        steps[row.symbol] = (penalty, increment, row.trade_qty, unit_cost)
+    first_trim_order = sorted(steps, key=lambda symbol: steps[symbol][0])
+    if shortfall >= sum((count * unit for _, _, count, unit in steps.values()), ZERO):
+        return {symbol: steps[symbol][2] for symbol in first_trim_order}
+
+    lower = min(penalty for penalty, _, _, _ in steps.values())
+    upper = max(penalty + count * increment for penalty, increment, count, _ in steps.values())
+    prefix = {}
+    for _ in range(144):
+        threshold = (lower + upper) / 2
+        if threshold == lower or threshold == upper:
+            break
+        counts = {
+            symbol: min(count, max(0, int(((threshold - penalty) / increment).to_integral_value(rounding=ROUND_CEILING))))
+            for symbol, (penalty, increment, count, _) in steps.items()
+        }
+        savings = sum((count * steps[symbol][3] for symbol, count in counts.items()), ZERO)
+        if savings > shortfall:
+            upper = threshold
+        else:
+            lower = threshold
+            prefix = counts
+            if savings == shortfall:
+                break
+    return {symbol: prefix[symbol] for symbol in first_trim_order if prefix.get(symbol)}
+
+
 def fit_buys_to_cash(
     rows: list[PlanRow],
     cash: Decimal,
@@ -224,6 +268,15 @@ def fit_buys_to_cash(
                     row.trade_qty = quantities[row.symbol]
                     if not row.trade_qty:
                         row.limit_price = None
+
+    prefix = _cash_trim_prefix(rows, total_cost() - available, total, fee)
+    for symbol, reduction in prefix.items():
+        trimmed[symbol] = trimmed.get(symbol, 0) + reduction
+    for row in rows:
+        if reduction := prefix.get(row.symbol, 0):
+            row.trade_qty -= reduction
+            if not row.trade_qty:
+                row.limit_price = None
 
     while total_cost() > available:
         buys = [r for r in rows if r.trade_qty > 0]
