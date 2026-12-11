@@ -170,16 +170,15 @@
       <section id="plan-editor" class="card editor-card" aria-labelledby="editor-title">
         <div class="card-head">
           <div>
-
             <h2 id="editor-title">목표 비중과 사용할 현금</h2>
-            <p class="section-description">설정을 바꿔 비교해 보세요. 비교만으로는 주문되지 않습니다.</p>
+            <p class="section-description">종목별 목표를 %로 입력하세요. 합계가 100%보다 작으면 나머지가 현금 목표입니다.</p>
           </div>
         </div>
         <form id="preferences-form" novalidate>
           <fieldset id="editor-fields">
             <legend class="visually-hidden">리밸런싱 설정</legend>
             <div id="weight-inputs" class="weight-inputs"></div>
-            <div class="weights-total"><span>종목 비중 합계 <strong id="weight-total">—</strong></span><span>남는 비중은 현금 목표 <strong id="target-cash-weight">—</strong></span></div>
+            <div class="weights-total"><span>종목 비중 합계 <strong id="weight-total">—</strong></span><span>현금 목표 <strong id="target-cash-weight">—</strong></span></div>
             <div class="cash-controls">
               <label class="editor-field" for="cash-mode"><span>현금 사용 방식</span>
                 <select id="cash-mode" class="input"><option value="all">전액 사용</option><option value="amount">금액 지정 (USD)</option><option value="percent">비율 지정 (%)</option></select>
@@ -401,10 +400,10 @@
         <section id="irp-planner" class="workspace-view" hidden aria-label="IRP 리밸런싱 비교">
 
           <section id="irp-editor" class="card editor-card">
-            <div class="card-head"><div><h2>목표 비중과 사용할 현금</h2><p class="section-description">설정을 바꿔 비교해 보세요. 비교만으로는 주문되지 않습니다.</p></div></div>
+            <div class="card-head"><div><h2>목표 비중과 사용할 현금</h2><p class="section-description">종목별 목표를 %로 입력하세요. 합계가 100%보다 작으면 나머지가 현금 목표입니다.</p></div></div>
             <form id="irp-form"><fieldset id="irp-fields"><legend class="visually-hidden">계좌 리밸런싱 설정</legend>
               <div id="irp-targets" class="weight-inputs"></div>
-              <div class="weights-total"><span>종목 비중 합계 <strong id="irp-weight-total">0%</strong></span><span>남는 비중은 현금 목표 <strong id="irp-cash-weight">100%</strong></span></div>
+              <div class="weights-total"><span>종목 비중 합계 <strong id="irp-weight-total">0%</strong></span><span>현금 목표 <strong id="irp-cash-weight">100%</strong></span></div>
               <div class="cash-controls">
                 <label class="editor-field"><span>현금 사용 방식</span><select id="irp-cash-mode" class="input"><option value="deposit">D+2 정산예수금 전액</option><option value="amount">D+2 정산예수금 중 금액 지정</option><option value="simulation">입금 예정 금액으로 가상 비교</option></select></label>
                 <label id="irp-cash-field" class="editor-field" hidden><span>계산에 포함할 총현금 (원)</span><input id="irp-cash" type="number" class="input" min="0" max="1000000000000" step="1" value="0"></label>

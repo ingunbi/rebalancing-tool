@@ -145,6 +145,14 @@ async function app(krFixtures = null) {
   subject.setEditorPreferences(subject.state.plan.preferences);
   element('confirm-input').value = 'yes';
   return {subject, element, calls, responses, location:context.location, krOrderUI:context.window.krOrderUI,
+    loadWonPlanner: async targets => {
+      context.window.ISA_TARGETS = {targets};
+      context.window.sharedSettings = {ready: Promise.resolve(), get: () => null};
+      vm.runInContext(fs.readFileSync('src/kis_rebalancer/static/irp.js', 'utf8'), context);
+      await context.window.renderIrpPlanner({
+        kind: 'isa', env: 'demo', configured: true, account: 'demo-isa', holdings: [], totals: {cash_d2: '0'},
+      });
+    },
     loadPerformance:()=>vm.runInContext(fs.readFileSync('src/kis_rebalancer/static/account-performance.js','utf8'), context)};
 }
 
@@ -384,6 +392,39 @@ test('comparison after completion obtains a fresh plan and preserves the cash dr
   assert.equal(request.method, 'POST');
   assert.deepEqual(JSON.parse(request.body).cash_usage, {mode:'amount', value:'100'});
   assert.equal(calls.filter(call => call.path.startsWith('/api/execute')).length, 0);
+});
+
+
+test('both currency editors show the cash remainder and flag excess weights', async () => {
+  const {subject, element, loadWonPlanner} = await app();
+  const weights = ['32.09', '60.12', '7.79'];
+  subject.setEditorPreferences({
+    weights: {AAA: weights[0], BBB: weights[1], CCC: weights[2]},
+    cash_usage: {mode: 'all', value: '0'},
+  });
+  await loadWonPlanner(weights.map((weight, index) => ({
+    symbol: String(index + 1).padStart(6, '0'), weight,
+  })));
+  assert.equal(element('weight-total').textContent, '100.00%');
+  assert.equal(element('irp-weight-total').textContent, '100.00%');
+  assert.equal(element('target-cash-weight').textContent, '0.00%');
+  assert.equal(element('irp-cash-weight').textContent, '0.00%');
+
+  const usWeight = element('weight-inputs').querySelectorAll('input')[2];
+  const wonWeight = element('irp-targets').querySelectorAll('input')[2];
+  assert.equal(wonWeight.attributes.step, 'any');
+  usWeight.value = wonWeight.value = '6.79';
+  element('weight-inputs').events.input();
+  element('irp-form').events.input();
+  assert.equal(element('target-cash-weight').textContent, '1.00%');
+  assert.equal(element('irp-cash-weight').textContent, '1.00%');
+
+  usWeight.value = wonWeight.value = '7.8';
+  element('weight-inputs').events.input();
+  element('irp-form').events.input();
+  assert.equal(element('target-cash-weight').textContent, '합계 확인 필요');
+  assert.equal(element('irp-cash-weight').textContent, '합계 확인 필요');
+  assert.equal(element('compare-preferences').disabled, true);
 });
 
 test('a server conflict restores an unresolved execution and keeps controls locked', async () => {

@@ -140,6 +140,8 @@ def build(output: Path, *, site: bool = False) -> None:
         for asset in ("index.html", "landing.css", "landing.js"):
             shutil.copyfile(DEMO / "site" / asset, output / asset)
         shutil.copyfile(ROOT / "docs" / "screenshots" / "dashboard.png", output / "dashboard.png")
+        for media in ("rebalancing-walkthrough.mp4", "rebalancing-walkthrough.vtt"):
+            shutil.copyfile(ROOT / "docs" / "media" / media, output / media)
     (output / ".nojekyll").touch()
     for name in ("browser-demo.js", "demo-worker.js"):
         shutil.copyfile(DEMO / name, output / name)

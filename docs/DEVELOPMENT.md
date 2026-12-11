@@ -4,9 +4,20 @@
 
 저장소를 에이전트에서 열고 다음과 같이 지시할 수 있습니다.
 
-> AGENTS.md와 docs/USER_GUIDE.md를 읽고, 가상 환경에 설치한 뒤 한국투자증권 키 없이 로컬 데모와 테스트를 확인해 줘. 연결할 환경과 계좌 유형에 필요한 .env 변수 이름만 안내해 줘. 키와 계좌번호는 내가 직접 파일에 입력할게.
+> AGENTS.md와 docs/USER_GUIDE.md를 읽고, 새 가상 환경에 설치해 줘. 한국투자증권 키 없이 데모 계획을 계산하고 웹 데모가 실행되는지 확인해 줘. 그다음 모의투자용 키를 발급받는 위치와 로컬 .env에 입력할 변수 이름을 안내해 줘. 키와 계좌번호는 내가 직접 파일에 입력할게.
 
-데모와 테스트가 통과하면 사용자가 KIS Developers에서 키를 발급받아 `.env`에 직접 저장합니다. 연결을 확인할 때는 모의 환경의 잔고·시세 조회와 계획 계산부터 시작하세요.
+호출마다 새 셸을 쓰는 에이전트에서는 가상 환경 활성화가 유지되지 않을 수 있습니다. 저장소 루트에서 다음처럼 가상 환경의 실행 파일을 직접 사용합니다.
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -e .
+.venv/bin/rebalance --targets targets.example.yaml plan --demo
+.venv/bin/rebalance --targets targets.example.yaml ui --demo --no-browser
+```
+
+터미널에 표시된 로컬 URL을 열어 홈의 가상 총자산과 미국주식 계획이 보이는지 확인합니다. 에이전트가 원격 호스트에서 실행되고 로컬 URL을 열 수 없다면 CLI 데모 결과를 확인하고 사용자에게 [공개 브라우저 데모](https://ingunbi.github.io/rebalancing-tool/demo.html)를 안내합니다. Windows 명령은 [설치 안내](USER_GUIDE.md#내-컴퓨터에-설치)를 참고하세요.
+
+데모가 통과하면 사용자가 KIS Developers에서 모의투자용 키를 발급받아 `.env`에 직접 저장합니다. 그전에는 [API 연결 안내](USER_GUIDE.md#한국투자증권-api-연결)까지 진행할 수 있습니다. 실발급 키를 사용해 처음 확인하는 명령은 모의 환경에서 잔고·시세 조회와 계획 계산을 하는 `plan --no-sell`입니다.
 
 ## 소스 지도
 
@@ -28,8 +39,8 @@
 Python 3.10 이상, 프런트엔드 회귀 테스트와 선택적 프록시 테스트에는 Node.js가 필요합니다.
 
 ```sh
-python -m pip install -e '.[dev]'
-python -m pytest -q
+.venv/bin/python -m pip install -e '.[dev]'
+.venv/bin/python -m pytest -q
 node --test deploy/domain-proxy/worker.test.mjs
 ```
 

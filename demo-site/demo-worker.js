@@ -9,13 +9,15 @@ async function loadFile(path) {
 }
 
 async function start() {
-  const [python, sources, targets, dotenv] = await Promise.all([
-    loadPyodide({ indexURL: runtime }),
+  const python = await loadPyodide({ indexURL: runtime });
+  const [sources, targets, dotenv] = await Promise.all([
     loadFile("./demo-python.zip"),
     loadFile("./targets.example.yaml"),
     loadFile("./runtime/python-dotenv.zip"),
   ]);
-  await python.loadPackage(["requests", "pyyaml", "tzdata"]);
+  // Requests brings several wheels. Load it separately to fit a local preview server's request queue.
+  await python.loadPackage("requests");
+  await python.loadPackage(["pyyaml", "tzdata"]);
   python.FS.mkdir("/balance-demo");
   python.FS.writeFile("/balance-demo/targets.example.yaml", targets);
   python.unpackArchive(sources, "zip", { extractDir: "/balance-demo" });
