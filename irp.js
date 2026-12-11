@@ -126,7 +126,7 @@
   }
   function priceMode(savedMode) {
     if (savedMode === 'current' || savedMode === 'best') return savedMode;
-    if (account.kind === 'irp' || account.read_only) return 'current';
+    if (window.browserDemoSetup || account.kind === 'irp' || account.read_only) return 'current';
     try { return localStorage.getItem('kr-order-price-mode') === 'best' ? 'best' : 'current'; }
     catch { return 'current'; }
   }

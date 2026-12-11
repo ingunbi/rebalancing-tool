@@ -1,5 +1,6 @@
 "use strict";
 (() => {
+  const browserCacheEnabled = !window.browserDemoSetup;
   let entries = {};
   const allowed = key => key === 'balance.navigation-order.v1' || /^balance\.(domestic|pension|irp|isa)\.draft\.v1\.(?:(real|mock)\.[0-9*\-]{1,40}|demo\.데모 계좌)$/.test(key);
   async function api(method, data) {
@@ -11,7 +12,10 @@
     if(!response.ok)throw new Error(result.error || '서버 설정을 저장하지 못했습니다.');
     return result;
   }
-  function cache(key, value) {try{localStorage.setItem(key,JSON.stringify(value));}catch{}}
+  function cache(key, value) {
+    if (!browserCacheEnabled) return;
+    try { localStorage.setItem(key, JSON.stringify(value)); } catch {}
+  }
   async function refresh() {
     entries=(await api('GET')).entries;
     Object.entries(entries).forEach(([key,entry])=>cache(key,entry.value));
@@ -23,6 +27,7 @@
   }
   const ready=(async()=>{
     await refresh();
+    if (!browserCacheEnabled) return;
     // Only migrate missing keys: an old browser must never overwrite server settings.
     let keys=[];
     try {keys=Object.keys(localStorage).filter(allowed);}catch{}
