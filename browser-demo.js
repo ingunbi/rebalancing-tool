@@ -8,13 +8,17 @@
   const setupPreview = !reconnectPreview && params.get("setup") === "1";
   const isolatedPreview = setupPreview || reconnectPreview;
   const previewProducts = { us: "01", domestic: "01", isa: "01", pension: "22", irp: "29" };
+  const reconnectSamples = {
+    success: { app_key: "DEMO_RECONNECTED_APP_KEY", app_secret: "DEMO_RECONNECTED_APP_SECRET" },
+    failure: { app_key: "DEMO_RECONNECT_INVALID_APP_KEY", app_secret: "DEMO_RECONNECT_INVALID_APP_SECRET" },
+  };
   const linkedInPreview = new Set();
   const resetKey = "balance.public-demo.reset";
   const usPreferencesKey = "balance.public-demo.us-preferences.v1";
   const token = document.querySelector('meta[name="rebalancer-token"]').content;
   const apiHeaders = { "Content-Type": "application/json", "X-Rebalancer-Token": token };
   const setupText = "실제 계좌 정보는 필요하지 않습니다. 입력된 예시 정보로 이 탭에서만 가상 계좌를 연결합니다.";
-  const readyText = reconnectPreview ? "API 키 재연결 체험 · 이 탭의 예시 키로 가상 계좌를 다시 연결하세요."
+  const readyText = reconnectPreview ? "API 키 재연결 체험 · 재연결 창에서 성공하는 가상 키나 잘못된 가상 키를 선택하세요."
     : setupPreview ? `최초 계좌 연결 체험 · ${setupText}`
       : "공개 데모 · 가상 잔고와 시세로 체험하세요. 모의 주문은 이 탭에서만 처리되며 IRP는 비중을 비교할 수 있습니다.";
   let worker;
@@ -62,11 +66,31 @@
     if (input.type === "password") input.autocomplete = "new-password";
   }
 
+  function fillReconnectSample(form, choice) {
+    const sample = reconnectSamples[choice];
+    fillSample(form.querySelector("#reconnect-key"), sample.app_key);
+    fillSample(form.querySelector("#reconnect-secret"), sample.app_secret);
+  }
+
   if (isolatedPreview) {
     window.browserDemoSetup = {
       prepareReconnect(_kind, form) {
-        fillSample(form.querySelector("#reconnect-key"), "DEMO_RECONNECTED_APP_KEY");
-        fillSample(form.querySelector("#reconnect-secret"), "DEMO_RECONNECTED_APP_SECRET");
+        let choice = form.querySelector("#demo-reconnect-sample");
+        if (!choice) {
+          const field = document.createElement("label");
+          field.className = "editor-field";
+          const label = document.createElement("span");
+          label.textContent = "가상 키 예시";
+          choice = document.createElement("select");
+          choice.id = "demo-reconnect-sample";
+          choice.className = "input";
+          choice.add(new Option("성공하는 가상 키", "success"));
+          choice.add(new Option("잘못된 가상 키", "failure"));
+          choice.addEventListener("change", () => fillReconnectSample(form, choice.value));
+          field.append(label, choice);
+          form.querySelector("#reconnect-key").closest("label").before(field);
+        }
+        fillReconnectSample(form, choice.value);
       },
       prepareConnection(kind, form) {
         const sample = {
@@ -131,6 +155,16 @@
     return { ...overview, accounts, currency_totals: currencyTotals, combined_total: combined, summary };
   }
 
+  function acceptsReconnectSample(body) {
+    try {
+      const attempt = JSON.parse(body);
+      const sample = reconnectSamples.success;
+      return attempt?.app_key === sample.app_key && attempt?.app_secret === sample.app_secret;
+    } catch {
+      return false;
+    }
+  }
+
   async function previewRequest(path, options) {
     const method = options.method || "GET";
     const match = /^\/api\/accounts\/([a-z]+)(?:\/(connect|connection|reconnect))?$/.exec(path);
@@ -145,6 +179,9 @@
       }
       if (method === "POST" && action === "reconnect") {
         if (!linked) return jsonResponse({ error: "가상 계좌를 먼저 연결하세요." }, 409);
+        if (!acceptsReconnectSample(options.body)) {
+          return jsonResponse({ error: "가상 인증에 실패했습니다. 기존 연결과 저장한 종목·비중은 유지됩니다." }, 400);
+        }
         return jsonResponse({ account: "데모 계좌" });
       }
       if (method === "GET" && action === "connection") {
