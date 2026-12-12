@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="한국투자증권 계좌의 자산을 살펴보고 목표 비중에 맞는 주문 수량을 비교하는 오픈소스 리밸런싱 도구입니다.">
+  <meta name="description" content="한국투자증권 계좌의 자산을 한곳에서 보고 목표 비중과 주문 수량을 비교하는 오픈소스 리밸런싱 도구입니다. 가상 계좌 데모와 한국어 사용 방법 영상을 제공합니다.">
   <meta name="color-scheme" content="light">
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./landing.css">
@@ -18,7 +18,7 @@
         <span>Balance</span>
       </a>
       <nav aria-label="프로젝트 링크">
-        <a href="#walkthrough">작동 영상</a>
+        <a href="#walkthrough">사용 방법 영상</a>
         <a href="https://github.com/ingunbi/rebalancing-tool/blob/main/docs/USER_GUIDE.md">매뉴얼</a>
         <a href="https://github.com/ingunbi/rebalancing-tool">GitHub</a>
       </nav>
@@ -28,12 +28,12 @@
     <section class="hero" aria-labelledby="hero-title">
       <div class="hero-copy">
         <h1 id="hero-title">내 자산을 한눈에,<br>리밸런싱은 계획부터</h1>
-        <p>한국투자증권 계좌의 자산을 한곳에서 확인하고, 목표 비중에 맞추려면 종목별로 몇 주를 사고팔아야 하는지 비교하세요.</p>
+        <p>Balance는 한국투자증권 계좌의 자산을 한곳에서 보고, 목표 비중에 맞추기 위해 종목별로 몇 주를 사고팔지 비교하는 오픈소스 웹·CLI 도구입니다.</p>
         <div class="actions">
           <a class="button primary" href="./demo.html">브라우저 데모 열기 <span aria-hidden="true">↗</span></a>
           <a class="button" href="https://github.com/ingunbi/rebalancing-tool/blob/main/docs/USER_GUIDE.md#내-컴퓨터에-설치">설치 및 API 연결</a>
         </div>
-        <p class="note">데모는 API 키 없이 가상 계좌로 실행됩니다.</p>
+        <p class="note">공개 데모는 설치와 API 키 없이 가상 계좌로 실행됩니다.</p>
       </div>
       <figure class="preview">
         <img src="./dashboard.png" width="1440" height="960" alt="데모 홈 화면의 총자산, 통화별 자산과 자산 추이">
@@ -46,28 +46,34 @@
       </article>
       <article>
         <h2>주문 수량 비교</h2>
-        <p>목표 비중과 사용할 현금을 정하고 현재 비중, 거래 후 예상 비중, 주문 수량을 비교합니다.</p>
+        <p>목표 비중과 사용할 현금을 정하고 현재 비중, 거래 후 예상 비중, 주문 수량을 비교합니다. 설정은 계좌별로 저장할 수 있습니다.</p>
       </article>
       <article>
-        <h2>내 컴퓨터에서 운영</h2>
-        <p>자신의 한국투자증권 Open API 키를 발급받고 로컬 앱에 연결합니다.</p>
+        <h2>계좌 연결 관리</h2>
+        <p>내 컴퓨터에서 한국투자증권 계좌를 연결합니다. 웹에서 계좌를 추가하고, 연결 전 계좌를 삭제하거나 연결된 계좌를 해제할 수 있습니다.</p>
       </article>
     </section>
     <section id="walkthrough" class="walkthrough" aria-labelledby="walkthrough-title">
       <div>
-        <h2 id="walkthrough-title">내 비중으로 다시 비교하기</h2>
-        <p>가상 계좌에서 목표 비중을 바꾸고, 새 비중과 주문 계획을 확인하는 과정입니다.</p>
+        <h2 id="walkthrough-title">사용 방법 영상</h2>
+        <p>실제 공개 데모 화면을 녹화했습니다. 가상 계좌로 시작하는 과정을 한국어 자막과 함께 볼 수 있습니다.</p>
+        <ol>
+          <li>홈에서 계좌별 자산 확인</li>
+          <li>목표 비중 수정, 비교, 저장</li>
+          <li>계좌 추가, 연결 전 삭제, 연결 해제</li>
+        </ol>
         <a class="video-link" href="./rebalancing-walkthrough.mp4">영상 파일 열기</a>
       </div>
-      <video controls playsinline preload="none" poster="./dashboard.png" aria-label="가상 계좌에서 목표 비중을 편집하고 주문 계획을 비교하는 영상">
+      <video controls playsinline preload="none" poster="./dashboard.png" aria-label="가상 계좌에서 목표 비중을 수정하고 계좌 연결을 관리하는 사용 방법 영상">
         <source src="./rebalancing-walkthrough.mp4" type="video/mp4">
         <track kind="captions" src="./rebalancing-walkthrough.vtt" srclang="ko" label="한국어" default>
+        <p><a href="./rebalancing-walkthrough.mp4">MP4로 사용 방법 영상 보기</a></p>
       </video>
     </section>
     <section class="develop">
       <div>
-        <h2>직접 확장하기</h2>
-        <p>설치, 테스트, 브로커 연동 구조와 에이전트용 시작 절차를 확인하세요.</p>
+        <h2>오픈소스로 함께 개발하기</h2>
+        <p>MIT 라이선스로 공개된 소스를 내려받아 수정할 수 있습니다. 개발자 가이드에서 설치, 테스트, 증권사 연동 구조와 코딩 에이전트용 시작 절차를 확인하세요.</p>
       </div>
       <a class="button" href="https://github.com/ingunbi/rebalancing-tool/blob/main/docs/DEVELOPMENT.md">개발자 가이드 <span aria-hidden="true">↗</span></a>
     </section>

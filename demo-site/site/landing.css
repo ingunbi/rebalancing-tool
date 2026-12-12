@@ -43,6 +43,7 @@ a:focus-visible { outline: 2px solid #20836b; outline-offset: 4px; }
 .features h2, .develop h2, .walkthrough h2 { margin: 0; font-size: 19px; letter-spacing: -.04em; }
 .features p, .develop p, .walkthrough p { margin: 7px 0 0; font-size: 14px; }
 .walkthrough { display: grid; grid-template-columns: minmax(0, .75fr) minmax(0, 1.55fr); align-items: center; gap: 20px 28px; padding: clamp(16px, 3vw, 32px); margin-top: 18px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); }
+.walkthrough ol { margin: 10px 0 2px; padding-inline-start: 1.3em; font-size: 14px; word-break: keep-all; }
 .walkthrough video { display: block; width: 100%; aspect-ratio: 8 / 5; object-fit: contain; background: var(--text); border-radius: 9px; }
 .video-link { display: inline-block; padding: 8px 0; font-size: 13px; font-weight: 650; }
 .develop { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; padding: 24px; margin-block: 18px 36px; border-radius: 14px; background: #e4eee6; }

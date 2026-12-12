@@ -155,11 +155,16 @@ def build(output: Path, *, site: bool = False) -> None:
     demo_file = "demo.html" if site else "index.html"
     (output / demo_file).write_text(html, encoding="utf-8")
     if site:
-        for asset in ("index.html", "landing.css", "landing.js"):
+        landing = (DEMO / "site" / "index.html").read_text(encoding="utf-8")
+        for asset in ("landing.css", "landing.js"):
             shutil.copyfile(DEMO / "site" / asset, output / asset)
         shutil.copyfile(ROOT / "docs" / "screenshots" / "dashboard.png", output / "dashboard.png")
         for media in ("rebalancing-walkthrough.mp4", "rebalancing-walkthrough.vtt"):
-            shutil.copyfile(ROOT / "docs" / "media" / media, output / media)
+            content = (ROOT / "docs" / "media" / media).read_bytes()
+            (output / media).write_bytes(content)
+            version = hashlib.sha256(content).hexdigest()[:12]
+            landing = landing.replace(f'"./{media}"', f'"./{media}?v={version}"')
+        (output / "index.html").write_text(landing, encoding="utf-8")
     (output / ".nojekyll").touch()
     (output / "browser-demo.js").write_bytes(demo_script)
     shutil.copyfile(DEMO / "demo-worker.js", output / "demo-worker.js")

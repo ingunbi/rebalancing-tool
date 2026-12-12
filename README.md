@@ -1,23 +1,45 @@
 # Rebalancing Tool
 
-한국투자증권 계좌의 자산을 확인하고, 목표 비중에 맞추려면 종목별로 몇 주를 매수하거나 매도해야 하는지 계산하는 오픈소스 웹·CLI 도구입니다. 한국투자증권 API 키 없이도 가상 계좌로 체험할 수 있습니다.
+**Balance**는 한국투자증권 계좌의 자산을 조회하고, 원하는 비중에 맞추기 위한 종목별 매수·매도 수량을 계산하는 오픈소스 웹·CLI 도구입니다. 여러 계좌를 한곳에서 살펴보고 계좌마다 다른 목표 종목과 비중을 저장할 수 있습니다.
 
-[프로젝트 홈페이지](https://ingunbi.github.io/rebalancing-tool/) · [브라우저 데모 바로 열기](https://ingunbi.github.io/rebalancing-tool/demo.html) · [작동 영상](https://ingunbi.github.io/rebalancing-tool/#walkthrough) · [사용자 매뉴얼](docs/USER_GUIDE.md) · [개발자 가이드](docs/DEVELOPMENT.md)
+[프로젝트 홈페이지](https://ingunbi.github.io/rebalancing-tool/) · [브라우저 데모](https://ingunbi.github.io/rebalancing-tool/demo.html) · [계좌 관리 체험](https://ingunbi.github.io/rebalancing-tool/demo.html?setup=1#home) · [사용자 매뉴얼](docs/USER_GUIDE.md) · [개발자 가이드](docs/DEVELOPMENT.md)
 
-![데모 계좌의 원화 환산 총자산, 통화별 자산, 계좌별 조회 상태](docs/screenshots/dashboard.png)
+## 사용법 영상
 
-## 지원 기능
+가상 계좌의 자산을 확인하고, 목표 비중을 수정해 주문 계획을 비교하고 저장하는 과정입니다. 계좌를 추가한 뒤 **연결 전 계좌 삭제**와 **계좌 연결 해제**를 사용하는 방법도 담았습니다.
 
-- 미국주식·국내주식·연금저축·IRP·ISA 자산의 평가액과 일별 추이를 한 화면에서 확인합니다.
-- 목표 비중, 사용할 현금과 총매수 한도를 설정해 현재·목표·예상 비중과 종목별 수량을 비교합니다.
-- 웹에서 미국주식 목표 종목을 추가·삭제하고 종목별 비중을 저장할 수 있습니다.
-- 로그인한 웹 화면에서 계좌를 추가하거나, 연결 전 계좌를 삭제하거나, 연결된 계좌를 해제할 수 있습니다. [웹에서 계좌 관리](docs/USER_GUIDE.md#웹에서-계좌-관리)
-- 미국주식·국내주식·연금저축·ISA에서 주문 확인과 체결 조회를 지원합니다. IRP는 조회와 리밸런싱 비교를 지원합니다.
-- 공개 데모는 브라우저 안의 가상 계좌로 동작합니다. 데모에서 모의 주문을 해보고 가상 잔고와 설정을 초기화할 수 있습니다.
+[![사용법 영상 재생. 가상 계좌의 총자산, 통화별 자산과 자산 추이 화면](docs/screenshots/dashboard.png)](https://ingunbi.github.io/rebalancing-tool/#walkthrough)
 
-## 빠른 시작
+[한국어 자막과 함께 보기](https://ingunbi.github.io/rebalancing-tool/#walkthrough) · [MP4 파일 열기](https://ingunbi.github.io/rebalancing-tool/rebalancing-walkthrough.mp4)
 
-Python 3.10 이상이 필요합니다. macOS와 Linux에서는 아래 명령을 실행합니다. Windows 명령은 [사용자 매뉴얼](docs/USER_GUIDE.md)에 있습니다.
+## 무엇을 할 수 있나요?
+
+- **자산 조회**는 통화별 평가액, 계좌별 잔고, 일별 자산 추이를 홈에 모아 보여줍니다.
+- **리밸런싱 비교**는 현재 비중, 목표 비중, 거래 후 예상 비중과 주문 수량을 함께 보여줍니다. 사용할 현금, 총매수 한도, 매도 없이 매수할지 여부도 설정할 수 있습니다.
+- **계좌 관리**는 로그인한 웹 화면에서 같은 유형의 계좌를 여러 개 등록하고, 연결 전 계좌를 삭제하거나 연결된 계좌를 해제할 수 있게 합니다. 연결 해제 시 해당 계좌는 홈과 왼쪽 메뉴에서 빠지고 저장한 종목·비중은 보관됩니다. [계좌 관리 매뉴얼](docs/USER_GUIDE.md#웹에서-계좌-관리)
+
+| 계좌 | 웹 지원 범위 |
+| --- | --- |
+| 미국주식 | 잔고 조회, 리밸런싱 비교, 지정가 주문 및 체결 조회 |
+| 국내주식 | 잔고 조회, 리밸런싱 비교, 주문 및 체결 조회 |
+| 연금저축 | 잔고 조회, 리밸런싱 비교, 주문 및 체결 조회 |
+| ISA | 잔고 조회와 리밸런싱 비교, 상품코드 `01` 계좌의 주문 지원 |
+| 퇴직연금 IRP | 잔고 조회와 리밸런싱 비교 |
+
+## 브라우저에서 먼저 체험하기
+
+공개 데모는 설치와 API 키가 필요 없습니다. 가상 잔고와 시세로 비교하며, 주문을 체험할 수 있는 화면에서도 거래는 브라우저 안에서 모의 처리됩니다.
+
+1. 홈에서 총자산과 계좌별 현황을 확인합니다.
+2. **미국주식 → 비중·현금 설정**에서 예시 목표를 SPYM 45%, IEF 30%, IAU 15%로 바꿉니다. 나머지 10%는 현금 목표입니다.
+3. **이 설정으로 다시 비교**로 예상 비중과 주문 수량을 확인하고, **저장하고 다시 비교**로 목표를 저장합니다.
+4. **계좌 관리 체험**에서 가상 계좌를 추가하고, 연결 전 삭제 또는 연결 후 해제를 확인합니다.
+
+[리밸런싱 데모 열기](https://ingunbi.github.io/rebalancing-tool/demo.html#us) · [계좌 관리 체험 열기](https://ingunbi.github.io/rebalancing-tool/demo.html?setup=1#home)
+
+## 내 컴퓨터에서 실행하기
+
+Git과 Python 3.10 이상이 필요합니다. 아래는 macOS·Linux에서 가상 계좌로 실행하는 명령입니다. [Windows PowerShell 설치 안내](docs/USER_GUIDE.md#내-컴퓨터에-설치)
 
 ```sh
 git clone https://github.com/ingunbi/rebalancing-tool.git
@@ -27,15 +49,21 @@ python3 -m venv .venv
 .venv/bin/rebalance --targets targets.example.yaml ui --demo
 ```
 
-내 계좌로 사용하려면 [한국투자증권 API 발급 및 연결 절차](docs/USER_GUIDE.md#한국투자증권-api-연결)를 따르세요. 발급받은 키는 자신의 컴퓨터에 있는 `.env`에 입력합니다.
+터미널에서 계획만 보려면 `.venv/bin/rebalance --targets targets.example.yaml plan --demo`를 실행합니다.
 
-## 개발과 라이선스
+### 한국투자증권 계좌 연결
 
-개발 및 API 확장에는 [개발자 가이드](docs/DEVELOPMENT.md)를 참고하세요. 코딩 에이전트가 설치·테스트·연결 작업을 시작할 때는 [AGENTS.md](AGENTS.md)를 먼저 읽도록 하면 됩니다.
+직접 실행한 앱에 한국투자증권 Open API 키를 등록합니다. 키와 계좌 정보는 로컬 `.env`나 직접 운영하는 서버의 계좌별 폴더에 보관하세요. 공개 이슈나 PR에는 가상 계좌의 예시만 공유합니다. [API 발급 및 연결 절차](docs/USER_GUIDE.md#한국투자증권-api-연결) · [웹 로그인 설정](docs/DEVELOPMENT.md#내-컴퓨터에서-비밀번호-로그인)
+
+## 개발과 기여
+
+이 저장소는 리밸런싱 계산, 한국투자증권 API 연동, 웹 UI, 브라우저 데모 소스를 공개합니다. 사용 중 발견한 문제나 개선 사항은 이슈로 알려주세요. 변경을 제안할 때는 가상 계좌에서 재현하는 방법과 확인한 테스트를 PR에 함께 적어주세요. 코딩 에이전트는 `AGENTS.md`의 설치와 테스트 절차부터 확인할 수 있습니다. [이슈](https://github.com/ingunbi/rebalancing-tool/issues) · [개발자 가이드](docs/DEVELOPMENT.md) · [AGENTS.md](AGENTS.md)
 
 ```sh
 .venv/bin/python -m pip install -e '.[dev]'
 .venv/bin/python -m pytest -q
 ```
 
-[MIT 라이선스](LICENSE)로 배포합니다. 한국투자증권 API 사용에는 각 사용자의 계좌, 자격 증명, 해당 서비스 이용 조건이 적용됩니다.
+## 라이선스
+
+Rebalancing Tool은 MIT 라이선스로 공개합니다. 라이선스 조건에 따라 소스를 사용하고, 수정하고, 재배포할 수 있습니다. 한국투자증권 Open API 이용에는 해당 서비스의 이용 조건이 적용됩니다. [MIT 라이선스 전문](LICENSE)
