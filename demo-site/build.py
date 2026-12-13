@@ -136,7 +136,7 @@ def build(output: Path, *, site: bool = False) -> None:
         (output / name).write_bytes(content)
         version = hashlib.sha256(content).hexdigest()[:12]
         html = html.replace(f'"{asset}"', f'"./{name}?v={version}"')
-    html = html.replace('<title>Balance · 자산 관리</title>', '<title>Balance · 공개 데모</title>')
+    html = html.replace('<title>Rebalance Kit · 자산 관리</title>', '<title>Rebalance Kit · 공개 데모</title>')
     demo_script = (DEMO / "browser-demo.js").read_bytes()
     worker_script = (DEMO / "demo-worker.js").read_bytes()
     demo_script_version = hashlib.sha256(demo_script + worker_script + sources.read_bytes()).hexdigest()[:12]
@@ -162,14 +162,18 @@ def build(output: Path, *, site: bool = False) -> None:
     (output / demo_file).write_text(html, encoding="utf-8")
     if site:
         landing = (DEMO / "site" / "index.html").read_text(encoding="utf-8")
-        for asset in ("landing.css", "landing.js"):
-            shutil.copyfile(DEMO / "site" / asset, output / asset)
-        shutil.copyfile(ROOT / "docs" / "screenshots" / "dashboard.png", output / "dashboard.png")
-        for media in ("rebalancing-walkthrough.mp4", "rebalancing-walkthrough.vtt"):
-            content = (ROOT / "docs" / "media" / media).read_bytes()
-            (output / media).write_bytes(content)
+        landing_assets = (
+            DEMO / "site" / "landing.css",
+            DEMO / "site" / "landing.js",
+            ROOT / "docs" / "screenshots" / "dashboard.png",
+            ROOT / "docs" / "media" / "rebalancing-walkthrough.mp4",
+            ROOT / "docs" / "media" / "rebalancing-walkthrough.vtt",
+        )
+        for asset in landing_assets:
+            content = asset.read_bytes()
+            (output / asset.name).write_bytes(content)
             version = hashlib.sha256(content).hexdigest()[:12]
-            landing = landing.replace(f'"./{media}"', f'"./{media}?v={version}"')
+            landing = landing.replace(f'/{asset.name}"', f'/{asset.name}?v={version}"')
         (output / "index.html").write_text(landing, encoding="utf-8")
     (output / ".nojekyll").touch()
     (output / "browser-demo.js").write_bytes(demo_script)

@@ -1,6 +1,8 @@
-# Rebalancing Tool
+# Rebalance Kit
 
-**Balance**는 한국투자증권 계좌의 자산을 조회하고, 원하는 비중에 맞추기 위한 종목별 매수·매도 수량을 계산하는 오픈소스 웹·CLI 도구입니다. 여러 계좌를 한곳에서 살펴보고 계좌마다 다른 목표 종목과 비중을 저장할 수 있습니다.
+**목표 비중으로 관리하는 오픈소스 투자 자동화 도구**
+
+한국투자증권 API로 여러 계좌의 잔고를 조회하고, 계좌별로 정한 목표 비중에 맞춰 필요한 매수·매도 수량과 거래 후 예상 비중을 계산합니다. 공개 데모에서는 API 키 없이 가상 계좌로 비중 설정부터 모의 주문까지 체험할 수 있습니다.
 
 [프로젝트 홈페이지](https://ingunbi.github.io/rebalancing-tool/) · [브라우저 데모](https://ingunbi.github.io/rebalancing-tool/demo.html) · [계좌 관리 체험](https://ingunbi.github.io/rebalancing-tool/demo.html?setup=1#home) · [사용자 매뉴얼](docs/USER_GUIDE.md) · [개발자 가이드](docs/DEVELOPMENT.md)
 
@@ -57,7 +59,9 @@ python3 -m venv .venv
 
 ## 개발과 기여
 
-이 저장소는 리밸런싱 계산, 한국투자증권 API 연동, 웹 UI, 브라우저 데모 소스를 공개합니다. 사용 중 발견한 문제나 개선 사항은 이슈로 알려주세요. 변경을 제안할 때는 가상 계좌에서 재현하는 방법과 확인한 테스트를 PR에 함께 적어주세요. 코딩 에이전트는 `AGENTS.md`의 설치와 테스트 절차부터 확인할 수 있습니다. [이슈](https://github.com/ingunbi/rebalancing-tool/issues) · [개발자 가이드](docs/DEVELOPMENT.md) · [AGENTS.md](AGENTS.md)
+증권사 API 연동, 계좌별 목표 비중 관리, 주문 계획 계산을 실제 화면과 소스 코드로 확인할 수 있습니다. 다른 증권사 연동이나 나만의 리밸런싱 규칙을 구현할 때 개발자 가이드에서 관련 코드와 브라우저 테스트를 찾아볼 수 있습니다. 코딩 에이전트는 `AGENTS.md`의 설치와 테스트 절차부터 확인할 수 있습니다. [개발자 가이드](docs/DEVELOPMENT.md) · [AGENTS.md](AGENTS.md)
+
+사용 중 발견한 문제나 개선 사항은 이슈로 알려주세요. 변경을 제안할 때는 가상 계좌에서 재현하는 방법과 확인한 테스트를 PR에 함께 적어주세요. [이슈](https://github.com/ingunbi/rebalancing-tool/issues)
 
 ```sh
 .venv/bin/python -m pip install -e '.[dev]'
@@ -66,4 +70,4 @@ python3 -m venv .venv
 
 ## 라이선스
 
-Rebalancing Tool은 MIT 라이선스로 공개합니다. 라이선스 조건에 따라 소스를 사용하고, 수정하고, 재배포할 수 있습니다. 한국투자증권 Open API 이용에는 해당 서비스의 이용 조건이 적용됩니다. [MIT 라이선스 전문](LICENSE)
+Rebalance Kit는 MIT 라이선스로 공개합니다. 라이선스 조건에 따라 소스를 사용하고, 수정하고, 재배포할 수 있습니다. 한국투자증권 Open API 이용에는 해당 서비스의 이용 조건이 적용됩니다. [MIT 라이선스 전문](LICENSE)

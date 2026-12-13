@@ -50,12 +50,12 @@ button, input, select { font: inherit; }
 .small { font-size: 12px; }
 :focus-visible { outline: 2px solid var(--emerald); outline-offset: 4px; }
 .brand { display: flex; align-items: center; gap: 11px; text-decoration: none; color: var(--navy); width: fit-content; }
-.brand-mark { width: 32px; height: 35px; display: flex; gap: 4px; align-items: center; }
+.brand-mark { width: 32px; height: 35px; flex-shrink: 0; display: flex; gap: 4px; align-items: center; }
 .brand-mark i { display: block; width: 7px; border-radius: 3px; background: var(--emerald); transform: skewY(-12deg); }
 .brand-mark i:nth-child(1) { height: 20px; opacity: .55; }
 .brand-mark i:nth-child(2) { height: 33px; }
 .brand-mark i:nth-child(3) { height: 25px; opacity: .75; }
-.brand-wordmark { font-size: 24px; font-weight: 700; line-height: 1.1; letter-spacing: -.9px; }
+.brand-wordmark { font-size: 22px; font-weight: 700; line-height: 1.1; letter-spacing: -.9px; white-space: nowrap; }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); padding: var(--card-padding); min-width: 0; }
 .btn { min-height: 40px; padding: 8px 16px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; border: 1px solid var(--border-strong); border-radius: 7px; background: var(--surface); color: #3b5548; font-size: 13px; font-weight: 600; cursor: pointer; text-decoration: none; text-align: center; transition: background .15s, border-color .15s, box-shadow .15s; }
 .btn:hover:not(:disabled) { background: #f4f7f3; border-color: #9fb3a6; box-shadow: 0 2px 5px rgba(31, 61, 44, .04); }

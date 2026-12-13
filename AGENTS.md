@@ -1,4 +1,4 @@
-# Working on Rebalancing Tool
+# Working on Rebalance Kit
 
 - Start with [the user guide](docs/USER_GUIDE.md) and [the developer guide](docs/DEVELOPMENT.md). Run commands from the repository root and validate changes in demo mode with fixture data.
 - On macOS or Linux, create the environment with `python3 -m venv .venv`, then run `.venv/bin/python -m pip install -e '.[dev]'` and `.venv/bin/python -m pytest -q`. Node.js on PATH is needed for the frontend regression checks. On Windows, use the [PowerShell commands in the user guide](docs/USER_GUIDE.md#내-컴퓨터에-설치).
