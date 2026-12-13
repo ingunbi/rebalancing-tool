@@ -412,6 +412,7 @@ dialog::backdrop { background: rgba(16, 34, 27, .4); backdrop-filter: blur(3px);
   .home-account-name h3 { font-size: 15px; }
   .weight-inputs { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   :root { --sidebar-width: 186px; }
+  .sidebar .brand-wordmark { font-size: 18px; }
   .comparison-layout { grid-template-columns: minmax(0, 1fr) 225px; gap: 20px; }
   .allocation-row { grid-template-columns: 86px minmax(0, 1fr); gap: 10px; }
   .allocation-series-row { gap: 6px; }
@@ -442,7 +443,7 @@ dialog::backdrop { background: rgba(16, 34, 27, .4); backdrop-filter: blur(3px);
   .brand-mark { height: 29px; width: 25px; gap: 3px; }
   .brand-mark i { width: 6px; }
   .brand-mark i:nth-child(2) { height: 28px; }
-  .brand-wordmark { font-size: 22px; }
+  .sidebar .brand-wordmark { font-size: 22px; }
   .nav-caption, .sidebar-note { display: none; }
   .side-nav { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; margin-top: 16px; }
   .nav-link { min-width: 0; justify-content: center; gap: 7px; padding: 10px 8px; border-radius: 7px 7px 0 0; font-size: 11px; white-space: nowrap; }

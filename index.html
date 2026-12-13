@@ -3,19 +3,26 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="한국투자증권 계좌의 자산을 한곳에서 보고 목표 비중과 주문 수량을 비교하는 오픈소스 리밸런싱 도구입니다. 가상 계좌 데모와 한국어 사용 방법 영상을 제공합니다.">
+  <meta name="description" content="한국투자증권 API를 연동한 오픈소스 투자 자동화 도구. 계좌별 목표 비중과 매수·매도 수량을 비교하고, API 키 없이 공개 데모를 체험할 수 있습니다.">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Rebalance Kit — 목표 비중으로 관리하는 오픈소스 투자 자동화 도구">
+  <meta property="og:description" content="한국투자증권 API로 계좌별 잔고를 확인하고 목표 비중에 맞춘 주문 계획을 계산합니다. 가상 계좌 데모와 한국어 사용 방법 영상을 제공합니다.">
+  <meta property="og:url" content="https://ingunbi.github.io/rebalancing-tool/">
+  <meta property="og:image" content="https://ingunbi.github.io/rebalancing-tool/dashboard.png?v=8330dc3b7a35">
+  <meta property="og:image:alt" content="Rebalance Kit 공개 데모의 원화·달러 자산 현황 화면">
+  <meta name="twitter:card" content="summary_large_image">
   <meta name="color-scheme" content="light">
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="./landing.css">
-  <script src="./landing.js" defer></script>
-  <title>Balance · 오픈소스 리밸런싱</title>
+  <link rel="stylesheet" href="./landing.css?v=d09529c0416a">
+  <script src="./landing.js?v=19e409e0ccbd" defer></script>
+  <title>Rebalance Kit — 목표 비중으로 관리하는 오픈소스 투자 자동화 도구</title>
 </head>
 <body>
   <header class="site-header">
     <div class="wrap header-inner">
-      <a class="brand" href="./" aria-label="Balance 홈">
+      <a class="brand" href="./" aria-label="Rebalance Kit 홈">
         <span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>
-        <span>Balance</span>
+        <span>Rebalance Kit</span>
       </a>
       <nav aria-label="프로젝트 링크">
         <a href="#walkthrough">사용 방법 영상</a>
@@ -27,8 +34,8 @@
   <main class="wrap">
     <section class="hero" aria-labelledby="hero-title">
       <div class="hero-copy">
-        <h1 id="hero-title">내 자산을 한눈에,<br>리밸런싱은 계획부터</h1>
-        <p>Balance는 한국투자증권 계좌의 자산을 한곳에서 보고, 목표 비중에 맞추기 위해 종목별로 몇 주를 사고팔지 비교하는 오픈소스 웹·CLI 도구입니다.</p>
+        <h1 id="hero-title">목표 비중으로 관리하는 오픈소스 투자 자동화 도구</h1>
+        <p>한국투자증권 API로 여러 계좌의 잔고를 조회합니다. 계좌별로 정한 목표 비중에 맞춰 필요한 매수·매도 수량과 거래 후 예상 비중을 계산합니다.</p>
         <div class="actions">
           <a class="button primary" href="./demo.html">브라우저 데모 열기 <span aria-hidden="true">↗</span></a>
           <a class="button" href="https://github.com/ingunbi/rebalancing-tool/blob/main/docs/USER_GUIDE.md#내-컴퓨터에-설치">설치 및 API 연결</a>
@@ -36,7 +43,7 @@
         <p class="note">공개 데모는 설치와 API 키 없이 가상 계좌로 실행됩니다.</p>
       </div>
       <figure class="preview">
-        <img src="./dashboard.png" width="1440" height="960" alt="데모 홈 화면의 총자산, 통화별 자산과 자산 추이">
+        <img src="./dashboard.png?v=8330dc3b7a35" width="1440" height="960" alt="데모 홈 화면의 총자산, 통화별 자산과 자산 추이">
       </figure>
     </section>
     <section class="features" aria-label="주요 기능">
@@ -62,24 +69,24 @@
           <li>목표 비중 수정, 비교, 저장</li>
           <li>계좌 추가, 연결 전 삭제, 연결 해제</li>
         </ol>
-        <a class="video-link" href="./rebalancing-walkthrough.mp4?v=1e25e89ed124">영상 파일 열기</a>
+        <a class="video-link" href="./rebalancing-walkthrough.mp4?v=e59bb82c494c">영상 파일 열기</a>
       </div>
-      <video controls playsinline preload="none" poster="./dashboard.png" aria-label="가상 계좌에서 목표 비중을 수정하고 계좌 연결을 관리하는 사용 방법 영상">
-        <source src="./rebalancing-walkthrough.mp4?v=1e25e89ed124" type="video/mp4">
-        <track kind="captions" src="./rebalancing-walkthrough.vtt?v=730a6bbff985" srclang="ko" label="한국어" default>
-        <p><a href="./rebalancing-walkthrough.mp4?v=1e25e89ed124">MP4로 사용 방법 영상 보기</a></p>
+      <video controls playsinline preload="none" poster="./dashboard.png?v=8330dc3b7a35" aria-label="가상 계좌에서 목표 비중을 수정하고 계좌 연결을 관리하는 사용 방법 영상">
+        <source src="./rebalancing-walkthrough.mp4?v=e59bb82c494c" type="video/mp4">
+        <track kind="captions" src="./rebalancing-walkthrough.vtt?v=35bd64da7fe2" srclang="ko" label="한국어" default>
+        <p><a href="./rebalancing-walkthrough.mp4?v=e59bb82c494c">MP4로 사용 방법 영상 보기</a></p>
       </video>
     </section>
     <section class="develop">
       <div>
         <h2>오픈소스로 함께 개발하기</h2>
-        <p>MIT 라이선스로 공개된 소스를 내려받아 수정할 수 있습니다. 개발자 가이드에서 설치, 테스트, 증권사 연동 구조와 코딩 에이전트용 시작 절차를 확인하세요.</p>
+        <p>MIT 라이선스로 공개된 소스를 바탕으로 증권사 연동이나 리밸런싱 규칙을 확장할 수 있습니다. 개발자 가이드에서 코드 구조, 테스트, 코딩 에이전트용 시작 절차를 확인하세요.</p>
       </div>
       <a class="button" href="https://github.com/ingunbi/rebalancing-tool/blob/main/docs/DEVELOPMENT.md">개발자 가이드 <span aria-hidden="true">↗</span></a>
     </section>
   </main>
   <footer class="wrap site-footer">
-    <span>Rebalancing Tool</span>
+    <span>Rebalance Kit</span>
     <a href="https://github.com/ingunbi/rebalancing-tool/blob/main/LICENSE">MIT 라이선스</a>
   </footer>
 </body>
