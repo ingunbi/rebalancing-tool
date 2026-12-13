@@ -591,7 +591,10 @@
   });
 
   try {
-    worker = new Worker(new URL("./demo-worker.js", document.currentScript.src), { type: "module" });
+    const loaderUrl = new URL(document.currentScript.src);
+    const workerUrl = new URL("./demo-worker.js", loaderUrl);
+    workerUrl.search = loaderUrl.search;
+    worker = new Worker(workerUrl, { type: "module" });
     startupTimeout = setTimeout(stop, 45000);
     worker.onerror = stop;
     worker.onmessage = ({ data }) => {
