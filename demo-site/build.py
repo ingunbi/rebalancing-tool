@@ -122,6 +122,11 @@ def build_runtime(output: Path) -> None:
 
 def build(output: Path, *, site: bool = False) -> None:
     output.mkdir(parents=True, exist_ok=True)
+    sources = output / "demo-python.zip"
+    with ZipFile(sources, "w", compression=ZIP_DEFLATED) as archive:
+        for path in sorted(PACKAGE.glob("*.py")):
+            archive.write(path, path.relative_to(PACKAGE.parent))
+        archive.write(DEMO / "browser_demo.py", "browser_demo.py")
     static = PACKAGE / "static"
     html = (static / "index.html").read_text(encoding="utf-8")
     asset_paths = set(re.findall(r'(?:href|src)="(/[a-z-]+\.(?:js|css))"', html))
@@ -133,7 +138,8 @@ def build(output: Path, *, site: bool = False) -> None:
         html = html.replace(f'"{asset}"', f'"./{name}?v={version}"')
     html = html.replace('<title>Balance · 자산 관리</title>', '<title>Balance · 공개 데모</title>')
     demo_script = (DEMO / "browser-demo.js").read_bytes()
-    demo_script_version = hashlib.sha256(demo_script).hexdigest()[:12]
+    worker_script = (DEMO / "demo-worker.js").read_bytes()
+    demo_script_version = hashlib.sha256(demo_script + worker_script + sources.read_bytes()).hexdigest()[:12]
     html = html.replace("</head>", f'  <meta http-equiv="Content-Security-Policy" content="{CSP}">\n'
                                   f'  <script src="./browser-demo.js?v={demo_script_version}"></script>\n</head>')
     demo_metadata = {
@@ -167,13 +173,9 @@ def build(output: Path, *, site: bool = False) -> None:
         (output / "index.html").write_text(landing, encoding="utf-8")
     (output / ".nojekyll").touch()
     (output / "browser-demo.js").write_bytes(demo_script)
-    shutil.copyfile(DEMO / "demo-worker.js", output / "demo-worker.js")
+    (output / "demo-worker.js").write_bytes(worker_script)
     shutil.copyfile(ROOT / "targets.example.yaml", output / "targets.example.yaml")
     shutil.copyfile(ROOT / "LICENSE", output / "LICENSE")
-    with ZipFile(output / "demo-python.zip", "w", compression=ZIP_DEFLATED) as archive:
-        for path in sorted(PACKAGE.glob("*.py")):
-            archive.write(path, path.relative_to(PACKAGE.parent))
-        archive.write(DEMO / "browser_demo.py", "browser_demo.py")
     build_runtime(output / "runtime")
 
 

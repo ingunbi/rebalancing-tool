@@ -10,8 +10,10 @@ async function loadFile(path) {
 
 async function start() {
   const python = await loadPyodide({ indexURL: runtime });
+  const sourcesUrl = new URL("./demo-python.zip", self.location.href);
+  sourcesUrl.search = new URL(self.location.href).search;
   const [sources, targets, dotenv] = await Promise.all([
-    loadFile("./demo-python.zip"),
+    loadFile(sourcesUrl),
     loadFile("./targets.example.yaml"),
     loadFile("./runtime/python-dotenv.zip"),
   ]);

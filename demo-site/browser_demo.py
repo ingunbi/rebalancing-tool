@@ -6,9 +6,10 @@ from pathlib import Path
 
 import requests
 
+from kis_rebalancer.demo import HOLDINGS, DemoBroker
 from kis_rebalancer.domestic import AccountProvider
-from kis_rebalancer.history import KST, MemoryHistoryStore, demo_records
-from kis_rebalancer.web import WebApp, demo_factory
+from kis_rebalancer.history import KST, MemoryHistoryStore, demo_records, entries_from_overview
+from kis_rebalancer.web import WebApp
 
 ROOT = Path("/balance-demo")
 
@@ -18,13 +19,23 @@ def offline_request(*args, **kwargs):
 
 
 requests.sessions.Session.request = offline_request
+
+# Keep whole shares and the original quotes. Together with the four KRW
+# accounts, this starts the public demo at roughly ₩20 million.
+holdings = {
+    symbol: (name, exchange, max(1, round(qty / 10)), avg_price, price)
+    for symbol, (name, exchange, qty, avg_price, price) in HOLDINGS.items()
+}
+broker = DemoBroker(holdings=holdings)
 app = WebApp(
     targets_path=ROOT / "targets.example.yaml",
-    broker_factory=demo_factory(),
+    broker_factory=lambda settings: broker,
     token="browser-demo",
     log_dir=ROOT / "logs",
     account_provider=AccountProvider(env_file=ROOT / "empty.env", demo=True),
-    history=MemoryHistoryStore(demo_records(datetime.now(KST).date())),
+)
+app.history = MemoryHistoryStore(
+    demo_records(datetime.now(KST).date(), closing_accounts=entries_from_overview(app.overview()))
 )
 
 

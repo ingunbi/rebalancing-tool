@@ -23,6 +23,20 @@ async function openDemo(page, baseURL, account) {
   return unexpected;
 }
 
+test('home shows about twenty million won across the five demo accounts', async ({ page, baseURL }) => {
+  const unexpectedRequests = await openDemo(page, baseURL, 'home');
+  const total = page.locator('#home-grand-value');
+  await expect(total).toHaveText(/^[\d,]+원$/);
+  const totalText = await total.innerText();
+  const totalWon = Number(totalText.replace(/[,원]/g, ''));
+  expect(Math.abs(totalWon - 20_000_000)).toBeLessThan(500_000);
+  await expect(page.locator('#home-accounts').getByText('조회 완료', { exact: true })).toHaveCount(5);
+
+  const history = page.getByRole('img', { name: /^총자산 · 원화 평가액 추이/ });
+  await expect(history).toHaveAccessibleName(new RegExp(`${totalText}$`));
+  expect(unexpectedRequests).toEqual([]);
+});
+
 test('US demo adds and removes targets, groups dollar amounts, and restores saved settings', async ({ page, baseURL }) => {
   const unexpectedRequests = await openDemo(page, baseURL, 'us');
   const editor = page.locator('#preferences-form');

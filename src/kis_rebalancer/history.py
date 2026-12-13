@@ -344,25 +344,35 @@ DEMO_ACCOUNTS = {
 }
 
 
-def demo_records(today: date, days: int = 150) -> list[dict]:
+def demo_records(today: date, days: int = 150, *, closing_accounts: dict[str, dict] | None = None) -> list[dict]:
     """가짜 계좌용 예시 추이. 매번 같은 값이 나오도록 고정된 난수를 씁니다."""
+    if closing_accounts is None:
+        closing_accounts = {
+            kind: {"currency": currency, "holdings_value": _text(value), "cash": "0",
+                   "purchase_value": _text(value - pnl), "holding_count": None}
+            for kind, (currency, value, pnl) in DEMO_ACCOUNTS.items()
+        }
+    anchors = {
+        kind: (Decimal(account["holdings_value"]), Decimal(account["cash"]), Decimal(account["purchase_value"]))
+        for kind, account in closing_accounts.items()
+    }
     rng = random.Random(20261127)
-    paths = {kind: [Decimal(1)] for kind in DEMO_ACCOUNTS}
+    paths = {kind: [Decimal(1)] for kind in closing_accounts}
     for _ in range(days - 1):
-        for kind in DEMO_ACCOUNTS:
+        for kind in closing_accounts:
             step = Decimal(str(round(rng.gauss(0.0006, 0.009), 5)))
             paths[kind].append(paths[kind][-1] * (1 + step))
     records = []
     for i in range(days):
         day = today - timedelta(days=days - 1 - i)
         accounts = {}
-        for kind, (currency, final_value, final_pnl) in DEMO_ACCOUNTS.items():
+        for kind, account in closing_accounts.items():
             scale = paths[kind][i] / paths[kind][-1]
-            value = (final_value * scale).quantize(Decimal("0.01") if currency == "USD" else Decimal(1))
-            cost = final_value - final_pnl
-            accounts[kind] = {"currency": currency, "total_value": _text(value), "holdings_value": _text(value),
-                              "cash": "0", "purchase_value": _text(cost), "pnl": _text(value - cost),
-                              "holding_count": None}
+            final_holdings, cash, cost = anchors[kind]
+            unit = Decimal("0.01") if account["currency"] == "USD" else Decimal(1)
+            value = (final_holdings * scale).quantize(unit)
+            accounts[kind] = {**account, "total_value": _text(value + cash),
+                              "holdings_value": _text(value), "pnl": _text(value - cost)}
         records.append({"date": day.isoformat(), "recorded_at": None, "accounts": accounts,
                         "exchange_rate": {"krw_per_usd": "1400", "date": day.isoformat(), "source": "데모 환율"}})
     return records
