@@ -37,6 +37,52 @@ test('home shows about twenty million won across the five demo accounts', async 
   expect(unexpectedRequests).toEqual([]);
 });
 
+test('the US open-orders shortcut fetches fresh orders and the KR skip link keeps the list visible', async ({ page, baseURL }) => {
+  const unexpectedRequests = await openDemo(page, baseURL, 'us');
+  const usOrders = page.locator('#orders');
+  await expect(usOrders).toBeVisible();
+  await expect(usOrders).toHaveText('미체결 주문이 없습니다.');
+
+  // Simulate orders placed outside this tab using only read-only demo responses.
+  await page.evaluate(() => {
+    const openOrders = new Map([
+      ['/api/orders', {
+        order_no: 'DEMO-US-OPEN', symbol: 'SPYM', side: 'buy',
+        qty: 7, filled_qty: 3, remaining_qty: 4, price: 100,
+      }],
+      ['/api/domestic/orders/open', {
+        order_no: 'DEMO-KR-OPEN', symbol: '069500', side: 'buy',
+        qty: 17, filled_qty: 8, remaining_qty: 9, price: 10000,
+      }],
+    ]);
+    const demoFetch = window.fetch.bind(window);
+    window.fetch = (url, options) => {
+      if (options?.method === 'GET' && openOrders.has(url)) {
+        return Promise.resolve(Response.json({ orders: [openOrders.get(url)] }));
+      }
+      return demoFetch(url, options);
+    };
+  });
+
+  await page.getByRole('link', { name: '미체결 주문', exact: true }).click();
+  await expect(page).toHaveURL(/#open-orders$/);
+  await expect(usOrders.getByRole('cell', { name: 'DEMO-US-OPEN', exact: true })).toBeVisible();
+  await expect(usOrders.locator('[data-label="미체결 수량"]')).toHaveText('4');
+
+  await page.locator('.nav-link[data-view="domestic"]').click();
+  const domesticOrders = page.locator('#kr-open-orders');
+  const domesticOrder = domesticOrders.getByRole('cell', { name: 'DEMO-KR-OPEN', exact: true });
+  await expect(domesticOrder).toBeVisible();
+  const skipLink = page.getByRole('link', { name: '본문으로 바로 가기' });
+  await skipLink.focus();
+  await skipLink.press('Enter');
+  await expect(page).toHaveURL(/#main-content$/);
+  await expect(page.locator('body')).toHaveAttribute('data-view', 'domestic');
+  await expect(domesticOrder).toBeVisible();
+  await expect(domesticOrders.locator('[data-label="미체결 수량"]')).toHaveText('9');
+  expect(unexpectedRequests).toEqual([]);
+});
+
 test('US demo adds and removes targets, groups dollar amounts, and restores saved settings', async ({ page, baseURL }) => {
   const unexpectedRequests = await openDemo(page, baseURL, 'us');
   const editor = page.locator('#preferences-form');

@@ -2,7 +2,7 @@
 (() => {
   const el = id => document.getElementById(id);
   const names = { domestic: '국내주식', isa: 'ISA', pension: '연금저축' };
-  const current = () => location.hash.slice(1);
+  const current = () => location.hash === '#main-content' ? document.body.dataset.view : location.hash.slice(1);
   const won = value => Number(value).toLocaleString('ko-KR') + '원';
   const sideText = side => side === 'buy' ? '매수' : '매도';
   const confirmation = kind => `${names[kind]} 전체 주문`;
@@ -41,6 +41,8 @@
     lastHistory = '';
     for (const id of ['kr-order-action', 'kr-order-panel', 'kr-open-orders', 'kr-open-orders-link']) el(id).hidden = true;
     for (const id of ['kr-order-deferred', 'kr-order-records', 'kr-open-orders-list']) el(id).replaceChildren();
+    el('kr-open-orders-list').removeAttribute('aria-busy');
+    el('kr-open-orders-refresh').disabled = false;
   }
 
   function connect(data) {
@@ -48,7 +50,10 @@
       route();
       return;
     }
-    if (account?.kind === data.kind && account.account === data.account && account.env === data.env) return;
+    if (account?.kind === data.kind && account.account === data.account && account.env === data.env) {
+      if (!el('kr-open-orders-refresh').disabled) refreshOpenOrders();
+      return;
+    }
     route();
     account = data;
     el('kr-open-orders').hidden = false;
@@ -346,22 +351,27 @@
 
   async function refreshOpenOrders() {
     const requested = account;
-    if (!requested) return;
+    if (!requested || requested.kind !== current()) return;
     const request = ++openRequest;
     const list = el('kr-open-orders-list');
     const button = el('kr-open-orders-refresh');
     button.disabled = true;
-    list.textContent = '미체결 주문을 확인하는 중…';
+    list.setAttribute('aria-busy', 'true');
+    if (!list.firstChild) list.textContent = '미체결 주문을 확인하는 중…';
     try {
       const { orders, management_enabled } = await api('GET', `/api/${requested.kind}/orders/open`);
       if (account === requested && openRequest === request) {
+        if (!Array.isArray(orders)) throw new Error('미체결 주문 응답이 올바르지 않습니다.');
         const management = management_enabled ? {kind: requested.kind, account: requested.account, refresh: refreshOpenOrders} : null;
         list.replaceChildren(orders.length ? ordersTable(orders, won, management) : h('div', { class: 'empty' }, '미체결 주문이 없습니다.'));
       }
     } catch (error) {
       if (account === requested && openRequest === request) list.textContent = `조회하지 못했습니다: ${error.message}`;
     } finally {
-      if (account === requested && openRequest === request) button.disabled = false;
+      if (account === requested && openRequest === request) {
+        list.removeAttribute('aria-busy');
+        button.disabled = false;
+      }
     }
   }
 

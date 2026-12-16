@@ -83,6 +83,10 @@ class Element {
   close() { this.open = false; }
 }
 
+function content(node) {
+  return node instanceof Element ? node.textContent + node.children.map(content).join('') : String(node);
+}
+
 function plan(id = 'old-plan') {
   return {
     plan_id: id, env: 'demo', account: 'fake', ttl_seconds: 300,
@@ -109,6 +113,7 @@ async function app(krFixtures = null, {loginEnabled = false} = {}) {
   };
   const calls = [];
   const responses = [];
+  const hashListeners = [];
   const fetch = async (path, options) => {
     calls.push({path, method:options.method, body:options.body});
     const readOnlyFixture = options.method === 'GET' && krFixtures && Object.hasOwn(krFixtures, path);
@@ -116,7 +121,7 @@ async function app(krFixtures = null, {loginEnabled = false} = {}) {
     let status = 200, body;
     if (krFixtures && Object.hasOwn(krFixtures, path)) {
       const fixture = krFixtures[path];
-      if (typeof fixture === 'function') ({status = 200, body} = fixture(options));
+      if (typeof fixture === 'function') ({status = 200, body} = await fixture(options));
       else body = fixture;
     } else if (path === '/api/accounts/domestic') {
       body = {kind:'domestic', source:'kis', env:'demo', configured:true, account:'demo-domestic',
@@ -146,11 +151,13 @@ async function app(krFixtures = null, {loginEnabled = false} = {}) {
       querySelectorAll:() => [],
     },
     Node:Element, Option:class extends Element { constructor(text,value) { super('option'); this.textContent=text; this.value=value; } },
-    location:{hash:'#domestic'}, window:{addEventListener(){}},
+    location:{hash:'#domestic'}, window:{addEventListener(type, callback) {
+      if (type === 'hashchange') hashListeners.push(callback);
+    }},
     fetch, setInterval:() => 0, setTimeout:(fn, ms) => { const timer = setTimeout(fn, ms); timer.unref(); return timer; }, clearTimeout, AbortController, structuredClone, console,
   });
   const source = fs.readFileSync('src/kis_rebalancer/static/app.js', 'utf8');
-  vm.runInContext(source + '\n;globalThis.subject = {state, refreshUsFills, finished, loadPlan, restoreExecution, renderAutoBuyProgress, updateEditor, updateActionBar, setEditorPreferences, confirmReady, openConfirm, loadAccount, setViewFromHash};', context);
+  vm.runInContext(source + '\n;globalThis.subject = {state, refreshUsFills, finished, loadPlan, loadOrders, restoreExecution, renderAutoBuyProgress, updateEditor, updateActionBar, setEditorPreferences, confirmReady, openConfirm, loadAccount, setViewFromHash};', context);
   // Settle the initial read-only account page before testing the US editor.
   await new Promise(resolve => setImmediate(resolve));
   const subject = context.subject;
@@ -161,6 +168,10 @@ async function app(krFixtures = null, {loginEnabled = false} = {}) {
   subject.setEditorPreferences(subject.state.plan.preferences);
   element('confirm-input').value = 'yes';
   return {subject, element, calls, responses, location:context.location, krOrderUI:context.window.krOrderUI,
+    changeHash(hash) {
+      context.location.hash = hash;
+      hashListeners.forEach(callback => callback());
+    },
     loadWonPlanner: async targets => {
       context.window.ISA_TARGETS = {targets};
       context.window.sharedSettings = {ready: Promise.resolve(), get: () => null};
@@ -203,7 +214,6 @@ test('US confirmation and completed result show quantities skipped for the budge
   subject.restoreExecution({plan:p, env:p.env, account:p.account, exec_id:'done', state:'done',
       excluded_buys:[{symbol:'AAA',qty:3}], auto_one_batch:true, auto_sell_filled:true, log_path:'fake-log.json',
       results:[{symbol:'AAA', side:'buy', qty:1, ok:true, order_no:'FAKE', limit_price:100}]});
-  const content = node => node instanceof Element ? node.textContent + node.children.map(content).join('') : String(node);
   assert.match(content(element('exec-done')), /매수 제외 AAA 3주/);
 });
 
@@ -292,6 +302,72 @@ test('execution panel shows buy fills after the sale step', async () => {
   const rows = element('kr-exec-results').tBodies[0].children.map(text);
   assert.match(rows[1], /체결/);
   assert.match(rows[2], /일부 체결 5\/8주/);
+});
+
+test('a late US open-order response cannot replace the newer order list', async () => {
+  const pending = [];
+  const {subject, element} = await app({
+    '/api/orders': () => new Promise(resolve => pending.push(resolve)),
+  });
+  const row = {order_no:'PENDING-US', symbol:'AAA', side:'buy', qty:3, filled_qty:0, remaining_qty:3, price:100};
+  const orders = element('orders');
+
+  for (const staleResponse of [{body:{orders:[]}}, {status:503, body:{error:'Old lookup failed'}}]) {
+    const old = subject.loadOrders();
+    const current = subject.loadOrders();
+    assert.equal(pending.length, 2);
+    const [finishOld, finishCurrent] = pending.splice(0);
+    finishCurrent({body:{orders:[row]}});
+    await current;
+    assert.match(content(orders), /PENDING-US/);
+
+    finishOld(staleResponse);
+    await old;
+    assert.match(content(orders), /PENDING-US/);
+    assert.doesNotMatch(content(orders), /미체결 주문이 없습니다|Old lookup failed/);
+    assert.equal(element('orders-refresh').disabled, false);
+  }
+});
+
+test('the US open-orders shortcut refreshes an already-started account', async () => {
+  const row = {order_no:'PENDING-US', symbol:'AAA', side:'buy', qty:3, filled_qty:0, remaining_qty:3, price:100};
+  const {subject, element, calls, changeHash} = await app({'/api/orders': {orders:[row]}});
+  subject.state.status = {env:'demo', account:'fake'};
+  subject.state.usStarted = true;
+  changeHash('#open-orders');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.filter(call => call.method === 'GET' && call.path === '/api/orders').length, 1);
+  assert.match(content(element('orders')), /PENDING-US/);
+});
+
+test('a domestic account reload refreshes open orders and the skip link preserves the list', async () => {
+  const account = {kind:'domestic', env:'real', account:'masked', configured:true,
+    totals:{cash_d2:'10000'}, holdings:[], notes:[]};
+  const openPath = '/api/domestic/orders/open';
+  const row = {order_no:'PENDING-KR', symbol:'069500', side:'buy', qty:3, filled_qty:0, remaining_qty:3, price:10000};
+  let currentOrders = [];
+  const {subject, element, calls, changeHash, krOrderUI} = await app({
+    '/api/accounts/domestic': account,
+    '/api/domestic/orders': {records:[], deferred:[], execution:null},
+    [openPath]: () => ({body:{orders:currentOrders}}),
+  });
+  subject.state.view = 'domestic';
+  krOrderUI.connect(account);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.filter(call => call.path === openPath).length, 1);
+
+  currentOrders = [row];
+  krOrderUI.connect({...account});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.filter(call => call.path === openPath).length, 2);
+  const list = element('kr-open-orders-list');
+  assert.match(content(list), /PENDING-KR/);
+
+  changeHash('#main-content');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(element('kr-open-orders').hidden, false);
+  assert.equal(element('kr-open-orders-link').hidden, false);
+  assert.match(content(list), /PENDING-KR/);
 });
 
 test('pension open-order dialog confirms and submits only the displayed remainder', async () => {

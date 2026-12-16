@@ -58,7 +58,7 @@ python -m http.server --bind 127.0.0.1 --directory dist/pages 8000
 
 ### 실제 브라우저 테스트
 
-[Demo browser tests 워크플로](../.github/workflows/demo-browser.yml)는 `main`으로 푸시하거나 PR을 열면 공개 데모를 새로 빌드하고 Chromium에서 검사합니다. 목표 종목 추가·삭제, 금액의 천 단위 표시, 저장 후 새로고침 복원과 함께 연결 전 계좌 삭제 및 연결된 계좌의 해제를 확인합니다.
+[Demo browser tests 워크플로](../.github/workflows/demo-browser.yml)는 `main`으로 푸시하거나 PR을 열면 공개 데모를 새로 빌드하고 Chromium에서 검사합니다. 목표 종목 추가·삭제, 금액의 천 단위 표시, 저장 후 새로고침 복원과 함께 연결 전 계좌 삭제 및 연결된 계좌의 해제를 확인합니다. 미체결 주문 바로가기의 재조회와 본문 이동 후 목록 유지도 확인합니다.
 
 로컬에서 동일한 테스트를 실행하려면 저장소 루트에서 다음 명령을 실행합니다.
 
