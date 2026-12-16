@@ -1156,7 +1156,7 @@ class WebApp:
         try:
             # make_plan은 시세 오류를 자체 처리하므로 KISError는 잔고 조회 단계에서 전달됩니다.
             plan = make_plan(broker, chosen.apply(targets), settings, allow_sell=not no_sell,
-                             cash_usage=chosen.cash_usage, buy_limit=chosen.buy_limit, price_mode=chosen.price_mode)
+                             cash_usage=chosen.cash_usage, buy_limit=chosen.buy_limit, price_mode=chosen.price_mode or "offset")
         except KISError as exc:
             if exc.invalid_app_credentials:
                 raise self._balance_credentials_error() from exc

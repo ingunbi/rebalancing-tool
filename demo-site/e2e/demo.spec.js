@@ -261,6 +261,62 @@ test('US demo compares a hypothetical deposit without enabling execution and res
   expect(unexpectedRequests).toEqual([]);
 });
 
+test('the demo defaults to the opposing quote and restores saved price choices', async ({ page, baseURL }) => {
+  const unexpectedRequests = await openDemo(page, baseURL, 'us');
+  const usPrice = page.locator('#us-order-price-mode');
+  const krPrice = page.locator('#kr-order-price-mode');
+  const usSummary = page.locator('#us-advanced > summary');
+  const krSummary = page.locator('#irp-advanced > summary');
+  const krResults = page.locator('#irp-results');
+  const goTo = view => page.locator(`.nav-link[data-view="${view}"]`).click();
+
+  await expect(page.locator('#settings-note')).toContainText('상대 1호가 지정가');
+  await usSummary.click();
+  await expect(usPrice).toHaveValue('best');
+  await usPrice.selectOption('offset');
+  await page.locator('#save-preferences').click();
+  await expect(page.locator('#editor-message')).toHaveText('설정을 저장하고 다시 비교했습니다.');
+
+  for (const view of ['domestic', 'isa', 'pension', 'irp']) {
+    await test.step(view, async () => {
+      await goTo(view);
+      await expect(krResults).toBeVisible();
+      await krSummary.click();
+      await expect(krPrice).toHaveValue(view === 'irp' ? 'current' : 'best');
+
+      if (view === 'irp') {
+        await expect(krResults.locator('#irp-result-basis')).toContainText('현재가 참고 지정가');
+        await expect(page.locator('#kr-order-prepare')).toBeHidden();
+      }
+    });
+  }
+
+  await goTo('domestic');
+  await page.locator('#kr-order-prepare').click();
+  const order = page.getByRole('dialog', { name: '주문 확인' });
+  await expect(order.locator('#kr-order-review')).toContainText('상대 1호가 지정가');
+  await order.getByRole('button', { name: '취소', exact: true }).click();
+  await krSummary.click();
+  await krPrice.selectOption('current');
+  await page.locator('#irp-save').click();
+  await expect(page.locator('#irp-message')).toContainText('설정을 서버에 저장했습니다.');
+
+  await page.reload();
+  await expect(krResults).toBeVisible({ timeout: 45_000 });
+  await krSummary.click();
+  await expect(krPrice).toHaveValue('current');
+
+  await goTo('isa');
+  await expect(krResults).toBeVisible();
+  await krSummary.click();
+  await expect(krPrice).toHaveValue('best');
+
+  await goTo('us');
+  await usSummary.click();
+  await expect(usPrice).toHaveValue('offset');
+  expect(unexpectedRequests).toEqual([]);
+});
+
 test('KR demo compares a percent of cash and respects the same trade band', async ({ page, baseURL }) => {
   const unexpectedRequests = await openDemo(page, baseURL, 'domestic');
   const editor = page.locator('#irp-form');

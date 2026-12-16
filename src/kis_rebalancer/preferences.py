@@ -32,7 +32,7 @@ class Preferences:
     band_pp: Decimal | None = None
     min_trade: Decimal | None = None
     unmanaged: str | None = None
-    price_mode: str = "offset"
+    price_mode: str | None = None
 
     def to_json(self) -> dict:
         return {
@@ -44,7 +44,7 @@ class Preferences:
             **({"band_pp": str(self.band_pp)} if self.band_pp is not None else {}),
             **({"min_trade": str(self.min_trade)} if self.min_trade is not None else {}),
             **({"unmanaged": self.unmanaged} if self.unmanaged is not None else {}),
-            **({"price_mode": self.price_mode} if self.price_mode != "offset" else {}),
+            **({"price_mode": self.price_mode} if self.price_mode is not None else {}),
         }
 
     def apply(self, targets: list[Target]) -> list[Target]:
@@ -143,7 +143,7 @@ def parse(data: dict, base: Preferences) -> Preferences:
     if unmanaged not in (None, "require", "ignore", "sell"):
         raise PreferencesError("목표 외 보유 종목 처리 방식을 확인하세요.")
     price_mode = data.get("price_mode", base.price_mode)
-    if price_mode not in ("offset", "current", "best"):
+    if "price_mode" in data and price_mode not in ("offset", "current", "best"):
         raise PreferencesError("주문 가격 방식을 확인하세요.")
     return Preferences(
         _weights(data.get("weights", base.weights), order),

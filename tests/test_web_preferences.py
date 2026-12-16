@@ -98,6 +98,14 @@ def test_get_defaults_without_account_queries(env):
     assert result["saved"] is False and broker.reads == 0
 
 
+def test_bare_us_plan_keeps_implied_offset_without_saving_defaults(env):
+    app, _, path = env
+    plan = ok(app, "POST", "/api/plan", {})
+    assert plan["price_mode"] == "offset"
+    assert "price_mode" not in plan["preferences"]
+    assert not preferences.path_for(path).exists()
+
+
 def test_legacy_settings_load_without_migrating_their_file(env):
     app, _, path = env
     saved_path = preferences.path_for(path)
@@ -107,9 +115,29 @@ def test_legacy_settings_load_without_migrating_their_file(env):
     result = ok(app, "GET", "/api/preferences")
     assert result["saved"] is True and "symbols" not in result
     assert result["weights"] == edited()["weights"]
-    assert ok(app, "POST", "/api/plan", {})["preferences"] == edited()
+    assert "price_mode" not in result
+    plan = ok(app, "POST", "/api/plan", {})
+    assert plan["price_mode"] == "offset"
+    assert plan["preferences"] == edited()
     assert saved_path.read_bytes() == original
     assert path.read_text(encoding="utf-8") == YAML
+
+
+def test_explicit_us_offset_survives_read_and_partial_update(env):
+    app, _, path = env
+    chosen = {**edited(), "price_mode": "offset"}
+    assert ok(app, "POST", "/api/preferences", chosen)["price_mode"] == "offset"
+    saved_path = preferences.path_for(path)
+    assert json.loads(saved_path.read_bytes()) == chosen
+    assert ok(app, "GET", "/api/preferences")["price_mode"] == "offset"
+
+    updated = ok(app, "POST", "/api/preferences", {"band_pp": "2"})
+    assert updated["price_mode"] == "offset"
+    expected = {**chosen, "band_pp": "2"}
+    assert json.loads(saved_path.read_bytes()) == expected
+    plan = ok(app, "POST", "/api/plan", {})
+    assert plan["price_mode"] == "offset"
+    assert plan["preferences"] == expected
 
 
 def test_custom_symbols_compare_can_remove_a_holding_and_find_new_quote(env):

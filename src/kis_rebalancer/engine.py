@@ -90,7 +90,10 @@ def make_plan(
                 if not price.is_finite() or price <= 0:
                     raise ValueError
             except Exception:
-                raise PlanError(f"{row.symbol} 상대 1호가를 확인하지 못했습니다. 장중에 다시 비교해 주세요.") from None
+                raise PlanError(
+                    f"{row.symbol} 상대 1호가를 확인하지 못했습니다. "
+                    "장중에 다시 조회하거나 주문 가격에서 현재가 지정가를 선택해 비교해 주세요."
+                ) from None
         limit = limit_price_for(price, row.trade_qty > 0, Decimal(0))
         if limit <= 0:
             raise PlanError(f"{row.symbol} 지정가를 확인할 수 없습니다.")

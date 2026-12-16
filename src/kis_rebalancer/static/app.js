@@ -1251,7 +1251,7 @@ const usPlanNumbers = [
   ["band_pp", "us-band", "허용 비중 오차", 100],
   ["min_trade", "us-min-trade", "최소 거래금액", 1e12],
 ];
-const usPlanChoices = [["unmanaged", "us-unmanaged", ""], ["price_mode", "us-order-price-mode", "offset"]];
+const usPlanChoices = [["unmanaged", "us-unmanaged", ""], ["price_mode", "us-order-price-mode", "best"]];
 const usPlanFields = [...usPlanNumbers, ...usPlanChoices];
 
 function preferencesOnly(p) {
@@ -1421,7 +1421,7 @@ function draftPreferences() {
   }
   for (const [key, id, fallback] of usPlanChoices) {
     const option = $(id).value || fallback;
-    if (option !== fallback || state.savedPreferences?.[key] != null || baseline?.[key] != null) {
+    if (key === "price_mode" || option !== fallback || state.savedPreferences?.[key] != null || baseline?.[key] != null) {
       options[key] = option || null;
     }
   }

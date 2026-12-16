@@ -13,10 +13,23 @@ def test_store_survives_new_app_and_preserves_independent_keys(tmp_path):
     settings.save(path,settings.MENU,menu,0)
     assert settings.load(path)[key]==entry
     assert settings.load(path)[key]['value']['buy_limit']=='123000'
+    assert 'price_mode' not in settings.load(path)[key]['value']
     with pytest.raises(settings.Conflict):
         settings.save(path,settings.MENU,settings.KINDS,0)
     assert settings.load(path)[settings.MENU]['value']==menu
     assert settings.path_for(path).stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize('mode', ['current', 'best'])
+def test_shared_settings_round_trip_explicit_price_mode(tmp_path, mode):
+    path = tmp_path / 'targets.yaml'
+    key = 'balance.domestic.draft.v1.real.12****34-01'
+    value = {'targets': [{'symbol': '069500', 'weight': '25'}], 'price_mode': mode}
+
+    entry = settings.save(path, key, value, 0)
+
+    assert settings.load(path)[key] == entry
+    assert entry['value']['price_mode'] == mode
 
 
 def test_account_names_are_versioned_independently_of_connection_and_target_data(tmp_path):
@@ -56,6 +69,8 @@ def test_account_names_are_versioned_independently_of_connection_and_target_data
     (settings.MENU,['home']*6),
     (settings.MENU,[{}]*6),
     ('balance.isa.draft.v1.real.12****34-01',{'targets':[{'symbol':'411060','weight':101}]}),
+    ('balance.isa.draft.v1.real.12****34-01',{'targets':[{'symbol':'411060','weight':25}], 'price_mode':'offset'}),
+    ('balance.isa.draft.v1.real.12****34-01',{'targets':[{'symbol':'411060','weight':25}], 'price_mode':None}),
     ('balance.account-name.v1.home', '홈 별명'),
     ('balance.account-name.v1.us', ['미국주식']),
     ('balance.account-name.v1.us', '💼' * 33),

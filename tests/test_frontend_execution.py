@@ -172,12 +172,15 @@ async function app(krFixtures = null, {loginEnabled = false} = {}) {
       context.location.hash = hash;
       hashListeners.forEach(callback => callback());
     },
-    loadWonPlanner: async targets => {
+    loadWonPlanner: async (targets, {kind = 'isa', saved = null, legacyPrice = null, readOnly = false, scoped = false} = {}) => {
       context.window.ISA_TARGETS = {targets};
-      context.window.sharedSettings = {ready: Promise.resolve(), get: () => null};
+      context.window.sharedSettings = {ready: Promise.resolve(), get: () => saved};
+      context.localStorage = {getItem: key => key === 'kr-order-price-mode' ? legacyPrice : null};
+      if (scoped) context.window.accountProfiles = {activeId: 'fixture-profile'};
       vm.runInContext(fs.readFileSync('src/kis_rebalancer/static/irp.js', 'utf8'), context);
       await context.window.renderIrpPlanner({
-        kind: 'isa', env: 'demo', configured: true, account: 'demo-isa', holdings: [], totals: {cash_d2: '0'},
+        kind, env: 'demo', configured: true, account: `demo-${kind}`, holdings: [],
+        totals: {cash_d2: '0'}, read_only: readOnly,
       });
     },
     loadPerformance:()=>vm.runInContext(fs.readFileSync('src/kis_rebalancer/static/account-performance.js','utf8'), context)};
@@ -507,9 +510,45 @@ test('comparison after completion obtains a fresh plan and preserves the cash dr
   assert.equal(calls.filter(call => call.path.startsWith('/api/execute')).length, 0);
 });
 
+test('US comparison sends the best-price default and preserves saved overrides', async t => {
+  for (const [saved, expected] of [[undefined, 'best'], ['current', 'current'], ['offset', 'offset']]) {
+    await t.test(saved ?? 'no saved price', async () => {
+      const {subject, element, responses, calls} = await app();
+      const preferences = {...plan().preferences, ...(saved ? {price_mode: saved} : {})};
+      subject.setEditorPreferences(preferences);
+      assert.equal(element('us-order-price-mode').value, expected);
+
+      responses.push({body: {...plan(), price_mode: expected, preferences: {...preferences, price_mode: expected}}});
+      await subject.loadPlan();
+      const compare = calls.findLast(call => call.method === 'POST' && call.path === '/api/plan');
+      assert.equal(JSON.parse(compare.body).price_mode, expected);
+      assert.equal(element('us-order-price-mode').value, expected);
+    });
+  }
+});
+
+test('won accounts preserve saved and legacy order prices without sharing them across accounts', async t => {
+  const cases = [
+    ['saved current wins', {saved: {price_mode: 'current'}, legacyPrice: 'best'}, 'current'],
+    ['legacy current is kept', {legacyPrice: 'current'}, 'current'],
+    ['legacy best is kept', {legacyPrice: 'best'}, 'best'],
+    ['scoped account ignores legacy current', {scoped: true, legacyPrice: 'current'}, 'best'],
+    ['IRP default ignores legacy best', {kind: 'irp', legacyPrice: 'best'}, 'current'],
+    ['read-only default ignores legacy best', {readOnly: true, legacyPrice: 'best'}, 'current'],
+    ['IRP keeps an explicit comparison price', {kind: 'irp', saved: {price_mode: 'best'}}, 'best'],
+  ];
+  for (const [label, options, expected] of cases) {
+    await t.test(label, async () => {
+      const {element, loadWonPlanner} = await app();
+      await loadWonPlanner([], options);
+      assert.equal(element('kr-order-price-mode').value, expected);
+    });
+  }
+});
+
 test('edited US tickers keep the cash draft and require comparison before saving', async () => {
   const edited = {symbols: ['AAA', 'QQQ'], weights: {AAA: '50', QQQ: '30'},
-    cash_usage: {mode: 'amount', value: '75.25'}, buy_limit: null};
+    cash_usage: {mode: 'amount', value: '75.25'}, buy_limit: null, price_mode: 'best'};
   const {subject, element, responses, calls} = await app({'/api/preferences': edited});
   const original = {...plan().preferences, weights: {AAA: '50', BBB: '40'}};
   subject.state.savedPreferences = original;
@@ -579,7 +618,7 @@ test('edited US tickers keep the cash draft and require comparison before saving
 test('restoring the US defaults leaves cash, order rules, and saved tickers intact until comparison', async () => {
   const {subject, element, responses, calls} = await app();
   const defaults = {...plan().preferences, weights: {AAA: '70', BBB: '20'}};
-  const saved = {...plan().preferences, symbols: ['QQQ'], weights: {QQQ: '95'}};
+  const saved = {...plan().preferences, symbols: ['QQQ'], weights: {QQQ: '95'}, price_mode: 'offset'};
   subject.state.defaultPreferences = defaults;
   subject.state.savedPreferences = saved;
   subject.state.plan.preferences = saved;
@@ -602,7 +641,7 @@ test('restoring the US defaults leaves cash, order rules, and saved tickers inta
   assert.ok(calls.every(call => call.method === 'GET'));
 
   const preferences = {symbols: ['AAA', 'BBB'], weights: defaults.weights,
-    cash_usage: {mode: 'amount', value: '125.25'}, buy_limit: '1234.50'};
+    cash_usage: {mode: 'amount', value: '125.25'}, buy_limit: '1234.50', price_mode: 'offset'};
   responses.push({body: {...plan('defaults'), preferences, allow_sell: false}});
   await subject.loadPlan();
   assert.deepEqual(JSON.parse(calls.findLast(call => call.path === '/api/plan').body),
