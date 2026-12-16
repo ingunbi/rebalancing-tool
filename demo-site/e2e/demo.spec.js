@@ -261,7 +261,7 @@ test('US demo compares a hypothetical deposit without enabling execution and res
   expect(unexpectedRequests).toEqual([]);
 });
 
-test('the demo defaults to the opposing quote and restores saved price choices', async ({ page, baseURL }) => {
+test('the demo defaults to the current price and restores optional opposing quote choices', async ({ page, baseURL }) => {
   const unexpectedRequests = await openDemo(page, baseURL, 'us');
   const usPrice = page.locator('#us-order-price-mode');
   const krPrice = page.locator('#kr-order-price-mode');
@@ -270,50 +270,62 @@ test('the demo defaults to the opposing quote and restores saved price choices',
   const krResults = page.locator('#irp-results');
   const goTo = view => page.locator(`.nav-link[data-view="${view}"]`).click();
 
-  await expect(page.locator('#settings-note')).toContainText('상대 1호가 지정가');
+  await expect(page.locator('#settings-note')).toContainText('현재가 지정가');
   await usSummary.click();
-  await expect(usPrice).toHaveValue('best');
-  await usPrice.selectOption('offset');
+  await expect(usPrice).toHaveValue('current');
+  await expect(usPrice.locator('option[value="current"]')).toHaveText('현재가 지정가 (기본)');
+  await expect(usPrice.locator('option[value="best"]')).toHaveText(/상대 1호가 지정가/);
+  await usPrice.selectOption('best');
   await page.locator('#save-preferences').click();
   await expect(page.locator('#editor-message')).toHaveText('설정을 저장하고 다시 비교했습니다.');
+  await expect(page.locator('#settings-note')).toContainText('상대 1호가 지정가');
 
   for (const view of ['domestic', 'isa', 'pension', 'irp']) {
     await test.step(view, async () => {
       await goTo(view);
       await expect(krResults).toBeVisible();
       await krSummary.click();
-      await expect(krPrice).toHaveValue(view === 'irp' ? 'current' : 'best');
+      await expect(krPrice).toHaveValue('current');
 
       if (view === 'irp') {
         await expect(krResults.locator('#irp-result-basis')).toContainText('현재가 참고 지정가');
         await expect(page.locator('#kr-order-prepare')).toBeHidden();
+      } else {
+        await expect(krPrice.locator('option[value="current"]')).toHaveText('현재가 지정가 (기본)');
+        await expect(krPrice.locator('option[value="best"]')).toHaveText(/상대 1호가 지정가/);
       }
     });
   }
 
   await goTo('domestic');
-  await page.locator('#kr-order-prepare').click();
+  const prepare = page.locator('#kr-order-prepare');
   const order = page.getByRole('dialog', { name: '주문 확인' });
-  await expect(order.locator('#kr-order-review')).toContainText('상대 1호가 지정가');
-  await order.getByRole('button', { name: '취소', exact: true }).click();
+  const cancel = order.getByRole('button', { name: '취소', exact: true });
+  await prepare.click();
+  await expect(order.locator('#kr-order-review')).toContainText('현재가 지정가');
+  await cancel.click();
+
   await krSummary.click();
-  await krPrice.selectOption('current');
+  await krPrice.selectOption('best');
+  await prepare.click();
+  await expect(order.locator('#kr-order-review')).toContainText('상대 1호가 지정가');
+  await cancel.click();
   await page.locator('#irp-save').click();
   await expect(page.locator('#irp-message')).toContainText('설정을 서버에 저장했습니다.');
 
   await page.reload();
   await expect(krResults).toBeVisible({ timeout: 45_000 });
   await krSummary.click();
-  await expect(krPrice).toHaveValue('current');
+  await expect(krPrice).toHaveValue('best');
 
   await goTo('isa');
   await expect(krResults).toBeVisible();
   await krSummary.click();
-  await expect(krPrice).toHaveValue('best');
+  await expect(krPrice).toHaveValue('current');
 
   await goTo('us');
   await usSummary.click();
-  await expect(usPrice).toHaveValue('offset');
+  await expect(usPrice).toHaveValue('best');
   expect(unexpectedRequests).toEqual([]);
 });
 

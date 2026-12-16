@@ -510,8 +510,8 @@ test('comparison after completion obtains a fresh plan and preserves the cash dr
   assert.equal(calls.filter(call => call.path.startsWith('/api/execute')).length, 0);
 });
 
-test('US comparison sends the best-price default and preserves saved overrides', async t => {
-  for (const [saved, expected] of [[undefined, 'best'], ['current', 'current'], ['offset', 'offset']]) {
+test('US comparison sends the current-price default and preserves saved overrides', async t => {
+  for (const [saved, expected] of [[undefined, 'current'], ['best', 'best'], ['offset', 'offset']]) {
     await t.test(saved ?? 'no saved price', async () => {
       const {subject, element, responses, calls} = await app();
       const preferences = {...plan().preferences, ...(saved ? {price_mode: saved} : {})};
@@ -529,10 +529,12 @@ test('US comparison sends the best-price default and preserves saved overrides',
 
 test('won accounts preserve saved and legacy order prices without sharing them across accounts', async t => {
   const cases = [
+    ['current price is the default', {}, 'current'],
     ['saved current wins', {saved: {price_mode: 'current'}, legacyPrice: 'best'}, 'current'],
+    ['saved best wins', {saved: {price_mode: 'best'}, legacyPrice: 'current'}, 'best'],
     ['legacy current is kept', {legacyPrice: 'current'}, 'current'],
     ['legacy best is kept', {legacyPrice: 'best'}, 'best'],
-    ['scoped account ignores legacy current', {scoped: true, legacyPrice: 'current'}, 'best'],
+    ['scoped account ignores legacy best', {scoped: true, legacyPrice: 'best'}, 'current'],
     ['IRP default ignores legacy best', {kind: 'irp', legacyPrice: 'best'}, 'current'],
     ['read-only default ignores legacy best', {readOnly: true, legacyPrice: 'best'}, 'current'],
     ['IRP keeps an explicit comparison price', {kind: 'irp', saved: {price_mode: 'best'}}, 'best'],
@@ -548,7 +550,7 @@ test('won accounts preserve saved and legacy order prices without sharing them a
 
 test('edited US tickers keep the cash draft and require comparison before saving', async () => {
   const edited = {symbols: ['AAA', 'QQQ'], weights: {AAA: '50', QQQ: '30'},
-    cash_usage: {mode: 'amount', value: '75.25'}, buy_limit: null, price_mode: 'best'};
+    cash_usage: {mode: 'amount', value: '75.25'}, buy_limit: null, price_mode: 'current'};
   const {subject, element, responses, calls} = await app({'/api/preferences': edited});
   const original = {...plan().preferences, weights: {AAA: '50', BBB: '40'}};
   subject.state.savedPreferences = original;
