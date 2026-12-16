@@ -25,6 +25,7 @@ const state = {
   scopedUsCash: null,
   planAt: 0,
   planRequest: 0,
+  ordersRequest: 0,
   busy: false, // 주문 진행 중
   loading: false,
   execId: null,
@@ -211,6 +212,7 @@ function setViewFromHash() {
     const s = state.plan || state.status;
     if (s) renderHeader(s.env, s.account, s.market_note);
     if (!state.usStarted) { state.usStarted = true; boot(); }
+    else if (switched || hash === "open-orders") refreshVisibleOpenOrders();
   } else {
     $("market").hidden = true;
     $("env-badge").hidden = true;
@@ -2097,17 +2099,37 @@ function openOrderChange(management, order, action, money) {
 }
 
 async function loadOrders() {
+  const request = ++state.ordersRequest;
   const box = $("orders");
   const btn = $("orders-refresh");
   btn.disabled = true;
+  box.setAttribute("aria-busy", "true");
+  if (!box.firstChild) box.textContent = "미체결 주문을 확인하는 중…";
   try {
     const { orders, account, management_enabled } = await api("GET", "/api/orders");
+    if (request !== state.ordersRequest) return;
+    if (!Array.isArray(orders)) throw new Error("미체결 주문 응답이 올바르지 않습니다.");
     const management = management_enabled ? { kind: "us", account, refresh: loadOrders } : null;
     box.replaceChildren(orders.length ? ordersTable(orders, usd, management) : h("div", { class: "empty" }, "미체결 주문이 없습니다."));
   } catch (e) {
-    box.replaceChildren(h("div", { class: "empty" }, `조회하지 못했습니다: ${e.message}`));
+    if (request === state.ordersRequest) {
+      box.replaceChildren(h("div", { class: "empty" }, `조회하지 못했습니다: ${e.message}`));
+    }
   } finally {
-    btn.disabled = false;
+    if (request === state.ordersRequest) {
+      box.removeAttribute("aria-busy");
+      btn.disabled = false;
+    }
+  }
+}
+
+function refreshVisibleOpenOrders() {
+  if (document.hidden || state.busy) return;
+  if (state.view === "us") {
+    const status = state.status;
+    if (status && !status.setup_error && !status.targets_error && !$("orders-refresh").disabled) loadOrders();
+  } else if (siteOrderKinds.has(state.view) && !$("kr-open-orders").hidden && !$("kr-open-orders-refresh").disabled) {
+    window.krOrderUI?.refreshOpenOrders();
   }
 }
 
@@ -2797,6 +2819,7 @@ $("reset-preferences").addEventListener("click", () => {
 $("refresh").addEventListener("click", () => {
   if (state.execId && !state.busy) return closeExecution();
   loadPlan();
+  refreshVisibleOpenOrders();
 });
 $("no-sell").addEventListener("change", () => {
   if (state.execId && !state.busy) return closeExecution();
@@ -2804,6 +2827,9 @@ $("no-sell").addEventListener("change", () => {
   loadPlan();
 });
 $("orders-refresh").addEventListener("click", loadOrders);
+document.querySelector('a[href="#open-orders"]')?.addEventListener("click", () => {
+  if (location.hash === "#open-orders") refreshVisibleOpenOrders();
+});
 $("execute").addEventListener("click", openConfirm);
 $("setup-retry").addEventListener("click", boot);
 $("confirm-cancel").addEventListener("click", () => $("confirm").close());
@@ -2831,10 +2857,14 @@ if (window.browserDemoSetup) renderProfileNav();
 if (state.view !== "home") loadAccountNavigation();
 window.sharedSettings?.ready?.then(renderAccountNames).catch(() => {});
 
-// Refresh visible home only; loadHome prevents overlapping requests.
 function refreshVisibleHome() {
   if (state.view === "home" && !document.hidden && !state.busy) loadHome(true);
 }
-document.addEventListener("visibilitychange", refreshVisibleHome);
-window.addEventListener("focus", refreshVisibleHome);
-setInterval(refreshVisibleHome, 60000);
+
+function refreshVisibleAccount() {
+  if (state.view === "home") refreshVisibleHome();
+  else refreshVisibleOpenOrders();
+}
+document.addEventListener("visibilitychange", refreshVisibleAccount);
+window.addEventListener("focus", refreshVisibleAccount);
+setInterval(refreshVisibleAccount, 60000);
