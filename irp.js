@@ -133,7 +133,7 @@
         if (legacyMode === 'current' || legacyMode === 'best') return legacyMode;
       } catch {}
     }
-    return 'best';
+    return 'current';
   }
   function includeHoldings(targets, add) {
     if (el('irp-unmanaged').value) return;

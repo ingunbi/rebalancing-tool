@@ -18,9 +18,9 @@
   <script src="./account-profiles.js?v=abd27e7d040a" defer></script>
   <script src="./shared-settings.js?v=efb806ecb21f" defer></script>
   <script src="./nav-order.js?v=0f4142e54a91" defer></script>
-  <script src="./irp.js?v=59fa47e7e3fc" defer></script>
+  <script src="./irp.js?v=6dfd714cfff0" defer></script>
   <script src="./kr-orders.js?v=d09bb21e5b4c" defer></script>
-  <script src="./app.js?v=bf268685dcf6" defer></script>
+  <script src="./app.js?v=8d67fbbc6e11" defer></script>
   <script src="./account-performance.js?v=bb8d9f78b6f0" defer></script>
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; worker-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
   <script src="./browser-demo.js?v=63e75bf29894"></script>
@@ -291,13 +291,14 @@
                       </select>
                     </label>
                     <label class="editor-field"><span>주문 가격</span>
-                      <select id="us-order-price-mode" class="input">
+                      <select id="us-order-price-mode" class="input" aria-describedby="us-order-price-help">
+                        <option value="current" selected>현재가 지정가 (기본)</option>
+                        <option value="best">상대 1호가 지정가</option>
                         <option value="offset">설정 파일 지정가</option>
-                        <option value="current">현재가 지정가</option>
-                        <option value="best" selected>상대 1호가 지정가</option>
                       </select>
                     </label>
                   </div>
+                  <p id="us-order-price-help" class="target-help">상대 1호가는 매수 시 매도 1호가, 매도 시 매수 1호가를 사용합니다.</p>
                 </section>
               </div>
             </details>
@@ -575,12 +576,13 @@
                         </select>
                       </label>
                       <label class="editor-field"><span id="irp-price-mode-label">주문 가격</span>
-                        <select id="kr-order-price-mode" class="input">
-                          <option value="current">현재가 지정가</option>
+                        <select id="kr-order-price-mode" class="input" aria-describedby="kr-order-price-help">
+                          <option value="current" selected>현재가 지정가 (기본)</option>
                           <option value="best">상대 1호가 지정가</option>
                         </select>
                       </label>
                     </div>
+                    <p id="kr-order-price-help" class="target-help">상대 1호가는 매수 시 매도 1호가, 매도 시 매수 1호가를 사용합니다.</p>
                   </section>
                 </div>
               </details>

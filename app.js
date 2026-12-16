@@ -1251,7 +1251,7 @@ const usPlanNumbers = [
   ["band_pp", "us-band", "허용 비중 오차", 100],
   ["min_trade", "us-min-trade", "최소 거래금액", 1e12],
 ];
-const usPlanChoices = [["unmanaged", "us-unmanaged", ""], ["price_mode", "us-order-price-mode", "best"]];
+const usPlanChoices = [["unmanaged", "us-unmanaged", ""], ["price_mode", "us-order-price-mode", "current"]];
 const usPlanFields = [...usPlanNumbers, ...usPlanChoices];
 
 function preferencesOnly(p) {
