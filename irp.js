@@ -126,9 +126,14 @@
   }
   function priceMode(savedMode) {
     if (savedMode === 'current' || savedMode === 'best') return savedMode;
-    if (window.browserDemoSetup || window.accountProfiles?.activeId || account.kind === 'irp' || account.read_only) return 'current';
-    try { return localStorage.getItem('kr-order-price-mode') === 'best' ? 'best' : 'current'; }
-    catch { return 'current'; }
+    if (account.kind === 'irp' || account.read_only) return 'current';
+    if (!window.browserDemoSetup && !window.accountProfiles?.activeId) {
+      try {
+        const legacyMode = localStorage.getItem('kr-order-price-mode');
+        if (legacyMode === 'current' || legacyMode === 'best') return legacyMode;
+      } catch {}
+    }
+    return 'best';
   }
   function includeHoldings(targets, add) {
     if (el('irp-unmanaged').value) return;
@@ -201,6 +206,9 @@
     el('irp-results').hidden = false;
     window.krOrderUI?.ready(account,draft,result);
     const readOnly = account.kind === 'irp' || account.read_only;
+    const usesBestQuote = !readOnly && !result.simulation && draft.price_mode === 'best';
+    const priceLabel = readOnly ? '참고 지정가' : usesBestQuote ? '비교 기준가' : '주문 지정가';
+    el('irp-limit-price-title').textContent = priceLabel;
     const sellCount = result.rows.filter(row => row.trade_qty < 0).length;
     const buyCount = result.rows.filter(row => row.trade_qty > 0).length;
     el('kr-stat-total').textContent = money(result.total);
@@ -228,7 +236,9 @@
       new Date(result.as_of).toLocaleString('ko-KR'),
       readOnly && (result.price_mode === 'best' ? '상대 1호가 참고 지정가' : '현재가 참고 지정가'),
       readOnly && '수량과 예상 거래금액은 현재가 기준이며 지정가는 참고용입니다.',
-      !readOnly && !result.simulation && '최종 주문 조건은 확인창에서 확인하세요.',
+      !readOnly && !result.simulation && (usesBestQuote
+        ? '현재가로 비교했습니다. 상대 1호가 지정가는 주문 확인창에서 확인하세요.'
+        : '최종 주문 조건은 확인창에서 확인하세요.'),
     ];
     el('irp-result-basis').textContent = comparisonBasis.filter(Boolean).join(' · ');
     const rows = result.rows.map(row => {
@@ -236,7 +246,7 @@
       const limitPrice = readOnly ? row.reference_price : result.simulation ? null : row.price;
       return {...row, label: row.name, current_weight: Number(row.current_pct) / 100,
         target_weight: Number(row.weight) / 100, post_weight: Number(row.after_pct) / 100,
-        limit_price: limitPrice, limit_price_label: readOnly ? '참고 지정가' : undefined,
+        limit_price: limitPrice, limit_price_label: priceLabel,
         trade_amount: row.amount, note};
     });
     const chartRows = rows.map(row => ({symbol: row.symbol, label: row.label, current: row.current_weight,
