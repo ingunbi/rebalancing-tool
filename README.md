@@ -4,6 +4,8 @@
 
 한국투자증권 API로 여러 계좌의 잔고를 조회하고, 계좌별로 정한 목표 비중에 맞춰 필요한 매수·매도 수량과 거래 후 예상 비중을 계산합니다. 공개 데모에서는 API 키 없이 가상 계좌로 비중 설정부터 모의 주문까지 체험할 수 있습니다.
 
+**최신 릴리스 [v0.2.0](https://github.com/ingunbi/rebalancing-tool/releases/tag/v0.2.0)** · 2026-12-22 · [변경 이력](CHANGELOG.md)
+
 [프로젝트 홈페이지](https://ingunbi.github.io/rebalancing-tool/) · [브라우저 데모](https://ingunbi.github.io/rebalancing-tool/demo.html) · [계좌 관리 체험](https://ingunbi.github.io/rebalancing-tool/demo.html?setup=1#home) · [사용자 매뉴얼](docs/USER_GUIDE.md) · [개발자 가이드](docs/DEVELOPMENT.md)
 
 ## 사용법 영상
@@ -52,6 +54,18 @@ python3 -m venv .venv
 ```
 
 터미널에서 계획만 보려면 `.venv/bin/rebalance --targets targets.example.yaml plan --demo`를 실행합니다.
+
+### 기존 설치 업데이트
+
+`main` 브랜치에서 설치한 경우 실행 중인 앱을 종료하고 저장소 루트에서 다음 명령을 실행합니다. 기존 가상 환경과 로컬 계좌 설정을 이어서 사용합니다.
+
+```sh
+git pull --ff-only
+.venv/bin/python -m pip install -e .
+.venv/bin/rebalance --version
+```
+
+Windows PowerShell에서는 설치 명령을 `.\.venv\Scripts\python.exe -m pip install -e .`, 버전 확인을 `.\.venv\Scripts\rebalance.exe --version`으로 실행합니다. `Rebalance Kit 0.2.0`이 표시되면 평소 사용하는 앱 실행 명령으로 다시 시작합니다.
 
 ### 한국투자증권 계좌 연결
 

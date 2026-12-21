@@ -19,6 +19,7 @@ from pathlib import Path
 from rich.console import Console
 from rich.table import Table
 
+from . import __version__
 from .broker import Broker
 from .config import ConfigError, load_credentials, load_targets
 from .display import render_plan, render_results, usd
@@ -232,6 +233,7 @@ def cmd_ui(args) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="rebalance", description="한국투자증권 미국주식 리밸런싱")
+    p.add_argument("--version", action="version", version=f"Rebalance Kit {__version__}")
     p.add_argument("--targets", default="targets.yaml", help="목표 비중 파일 (기본: targets.yaml)")
     p.add_argument("--env-file", default=".env", help="API 인증 정보 파일 (기본: .env)")
     common = argparse.ArgumentParser(add_help=False)

@@ -5,7 +5,7 @@ from decimal import Decimal as D
 
 import pytest
 
-from kis_rebalancer import cli
+from kis_rebalancer import __version__, cli
 from kis_rebalancer.kis_client import KISError
 from kis_rebalancer.models import AccountSnapshot, OpenOrder, OrderResult, Position, Side
 
@@ -79,6 +79,13 @@ def _tty_and_tmp(monkeypatch, tmp_path):
 def answer(monkeypatch, *replies):
     it = iter(replies)
     monkeypatch.setattr(cli.console, "input", lambda prompt="": next(it))
+
+
+def test_cli_version(capsys):
+    with pytest.raises(SystemExit) as result:
+        cli.main(["--version"])
+    assert result.value.code == 0
+    assert capsys.readouterr().out.strip() == f"Rebalance Kit {__version__}"
 
 
 def test_plan_places_no_orders():
