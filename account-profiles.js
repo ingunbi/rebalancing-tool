@@ -2,15 +2,27 @@
 
 (() => {
   const meta = name => document.querySelector(`meta[name="${name}"]`)?.content || "";
+  const kinds = ["us", "domestic", "isa", "pension", "irp"];
+  const visibleKinds = value => Array.isArray(value) && value.every(kind => kinds.includes(kind)) ? new Set(value) : null;
+  const initial = document.querySelector('meta[name="visible-base-accounts"]')?.content;
+  const initialVisible = typeof initial === "string" ? visibleKinds(initial === "" ? [] : initial.split(",")) : null;
+  let navigation = null;
+  // Keep the built-in links as templates, including when a fresh server has no accounts.
+  window.isBaseAccountVisible = kind => {
+    if (kind === "home") return true;
+    const demoSetup = window.browserDemoSetup;
+    if (demoSetup?.isBaseAccountVisible) return demoSetup.isBaseAccountVisible(kind);
+    if (demoSetup?.isBaseAccountRemoved?.(kind) || navigation?.unlinkedBase.has(kind)) return false;
+    const visible = navigation?.visibleBase ?? initialVisible;
+    return visible === null || visible.has(kind);
+  };
   if (meta("account-profiles") !== "true") return;
   const pageUrl = new URL(location.href);
   const id = meta("account-scope-id");
   const kind = meta("account-scope-kind");
-  const kinds = ["us", "domestic", "isa", "pension", "irp"];
   const active = /^[0-9a-f]{32}$/.test(id) && kinds.includes(kind);
   const scopedRequest = pageUrl.searchParams.has("account") || Boolean(id);
   const fetchHere = window.fetch.bind(window);
-  let navigation = null;
   let loadingNavigation = null;
 
   if (scopedRequest) {
@@ -59,6 +71,7 @@
         navigation = {
           names: result.base_names,
           unlinkedBase: new Set(result.base_unlinked || []),
+          visibleBase: visibleKinds(result.base_visible),
           order: (navigation?.order?.version || 0) > (result.order?.version || 0) ? navigation.order : result.order,
           profiles: result.profiles.map(profile => ({
             ...profile, defaultName: profile.default_name, href: profileUrl(profile),

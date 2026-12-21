@@ -9,21 +9,22 @@
   <meta name="account-scope-id" content="">
   <meta name="account-scope-kind" content="">
   <meta name="account-scope-name" content="">
+  <meta name="visible-base-accounts" content="us,domestic,isa,pension,irp">
   <meta name="color-scheme" content="light">
   <title>Rebalance Kit · 공개 데모</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./base.css?v=c159e7959a60">
   <link rel="stylesheet" href="./app.css?v=e3b6df378bee">
   <script src="./isa-targets.js?v=2a2703cac150" defer></script>
-  <script src="./account-profiles.js?v=abd27e7d040a" defer></script>
+  <script src="./account-profiles.js?v=3e98fe3576a7" defer></script>
   <script src="./shared-settings.js?v=efb806ecb21f" defer></script>
   <script src="./nav-order.js?v=0f4142e54a91" defer></script>
-  <script src="./irp.js?v=6dfd714cfff0" defer></script>
+  <script src="./irp.js?v=4f233c2b4cce" defer></script>
   <script src="./kr-orders.js?v=d09bb21e5b4c" defer></script>
-  <script src="./app.js?v=8d67fbbc6e11" defer></script>
-  <script src="./account-performance.js?v=bb8d9f78b6f0" defer></script>
+  <script src="./app.js?v=9861a322ccdb" defer></script>
+  <script src="./account-performance.js?v=07ce92eba7d8" defer></script>
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; worker-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
-  <script src="./browser-demo.js?v=63e75bf29894"></script>
+  <script src="./browser-demo.js?v=a62e979e6d18"></script>
 </head>
 <body data-view="home">
   <a class="skip-link" href="#main-content">본문으로 바로 가기</a>
@@ -62,7 +63,7 @@
     <div class="callout" style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 14px">
       <span id="browser-demo-status" role="status">공개 데모 · 가상 계좌를 불러오고 있습니다. 첫 접속은 조금 걸릴 수 있습니다.</span>
       <div style="display:flex; flex-wrap:wrap; gap:8px">
-        <a id="browser-demo-setup-link" class="btn small" href="?setup=1#us">최초 계좌 연결 체험</a>
+        <a id="browser-demo-setup-link" class="btn small" href="?setup=1#home">최초 계좌 연결 체험</a>
         <a id="browser-demo-reconnect-link" class="btn small" href="?reconnect=1#us">API 키 재연결 체험</a>
         <button id="browser-demo-invalidate-key" class="btn small" type="button" hidden>기존 가상 키 무효화</button>
       </div>
@@ -86,6 +87,8 @@
       </header>
       <div id="home-error" class="callout danger" role="alert" hidden></div>
       <div id="home-loading" class="loading" hidden><span class="spinner"></span><span>전체 계좌를 불러오는 중…</span></div>
+      <p id="home-empty-accounts" class="callout info" role="status" hidden>등록된 계좌가 없습니다. 계좌를 추가하고 연결해 주세요.</p>
+      <p id="home-account-setup" class="callout info" hidden>웹에서 계좌를 추가하려면 설치 안내의 비밀번호 로그인 설정을 완료하고 <code>rebalance ui --require-password</code>로 실행해 주세요.</p>
       <div id="home-data" class="workspace-view" hidden>
         <section class="card home-grand-total" aria-labelledby="home-grand-title">
           <div>
@@ -129,7 +132,7 @@
           <div id="home-accounts" class="home-accounts"></div>
         </section>
         <div id="home-notice" class="home-notice" role="status" hidden></div>
-        <p id="home-additional-note" class="home-footnote" hidden>홈 합계에는 기본 계좌의 자산이 포함됩니다. 추가 계좌의 자산은 각 계좌 화면에서 확인할 수 있습니다.</p>
+        <p id="home-additional-note" class="home-footnote" hidden>홈 합계는 기존 환경 설정 계좌의 자산 기준입니다. 웹에서 등록한 계좌의 잔고는 각 계좌 화면에서 확인할 수 있습니다.</p>
         <footer class="home-footnote">연결 전인 계좌와 조회하지 못한 자산은 합계에서 제외됩니다. 각 계좌의 상세 화면에서 조회 기준과 보유 종목을 확인할 수 있습니다.</footer>
       </div>
     </section>
