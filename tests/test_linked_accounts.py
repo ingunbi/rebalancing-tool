@@ -530,13 +530,17 @@ def test_web_lists_and_summarizes_linked_accounts(tmp_path):
     status, result = call(app, "/api/accounts")
     assert status == 200
     assert {a["kind"]: a["configured"] for a in result["accounts"]} == {
-        "domestic": True, "pension": False, "irp": False, "isa": True}
+        "domestic": True, "isa": True}
     assert clients == []  # 목록은 조회하지 않습니다.
     status, overview = call(app, "/api/overview")
     isa = next(a for a in overview["accounts"] if a["kind"] == "isa")
     assert isa["status"] == "ok" and isa["totals"]["holdings_value"] == "22000" and isa["totals"]["cash"] == "5000"
     assert isa["holding_count"] == 1 and isa["currency"] == "KRW"
-    assert next(a for a in overview["accounts"] if a["kind"] == "pension")["status"] == "unconfigured"
+    assert {a["kind"] for a in overview["accounts"]} == {"us", "domestic", "isa"}
+    # Unregistered account types stay available through their direct setup routes.
+    for kind in ("pension", "irp"):
+        status, account = call(app, f"/api/accounts/{kind}")
+        assert status == 200 and account["status"] == "unconfigured" and account["totals"] is None
     for suffix in ("", "/execute", "/buys"):
         assert app.handle("POST", f"/api/accounts/isa{suffix}", {"Host": HOST, "X-Rebalancer-Token": "test"},
                           b"{}").status == 404

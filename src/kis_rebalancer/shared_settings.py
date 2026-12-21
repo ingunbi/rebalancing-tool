@@ -41,12 +41,15 @@ def validate(key, value):
         raise ConfigError('비중 설정 형식을 확인하세요.')
     targets, mode, cash, fee = irp_plan.validate(value)
     buy_limit = irp_plan.buy_limit_from(value)
+    options = irp_plan.plan_options_from(value)
     price_mode = value.get('price_mode')
     if 'price_mode' in value and price_mode not in PRICE_MODES:
         raise ConfigError('주문 가격 방식을 확인하세요.')
     return {'targets':[{**t,'weight':str(t['weight'])} for t in targets],
             'cash_mode':mode,'cash':str(cash),'fee_pct':str(fee*100),
             **({'buy_limit': str(buy_limit)} if buy_limit is not None else {}),
+            **{key: str(options[key]) for key in ('band_pp', 'min_trade') if key in value},
+            **({'unmanaged': options['unmanaged']} if 'unmanaged' in value else {}),
             **({'price_mode': price_mode} if price_mode is not None else {})}
 
 

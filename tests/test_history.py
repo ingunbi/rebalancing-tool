@@ -232,6 +232,10 @@ def test_server_wires_history_without_writing_in_demo(tmp_path, monkeypatch, dem
     store = captured["app"].history
     if demo:
         assert isinstance(store, MemoryHistoryStore) and store.load() and started == []
+        balances = entries_from_overview(captured["app"].overview())
+        closing = store.load()[-1]["accounts"]
+        assert closing.keys() == balances.keys()
+        assert all(Decimal(closing[kind]["total_value"]) == Decimal(balances[kind]["total_value"]) for kind in balances)
     else:
         assert isinstance(store, HistoryStore) and store.path == tmp_path / "history" / "daily.json"
         assert len(started) == 1

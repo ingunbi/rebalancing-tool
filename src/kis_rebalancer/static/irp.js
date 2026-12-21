@@ -157,7 +157,9 @@
       el('irp-fee').value = saved?.fee_pct ?? '0.02';
       el('irp-band').value = saved?.band_pp ?? '0';
       el('irp-min-trade').value = groupAmount(saved?.min_trade ?? '0');
-      el('irp-unmanaged').value = ['ignore','sell'].includes(saved?.unmanaged) ? saved.unmanaged : scoped ? 'ignore' : '';
+      const defaultUnmanaged = scoped ? 'ignore' : '';
+      el('irp-unmanaged').value = saved?.unmanaged === null ? ''
+        : ['ignore','sell'].includes(saved?.unmanaged) ? saved.unmanaged : defaultUnmanaged;
       el('kr-order-price-mode').value = priceMode(saved?.price_mode);
     }
     if (!scoped || saved) includeHoldings(targets, target => targets.push(target));

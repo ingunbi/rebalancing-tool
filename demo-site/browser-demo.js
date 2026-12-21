@@ -84,20 +84,29 @@
     return target.href;
   }
 
-  if (setupPreview && params.has("account") && !activeAccount) {
-    history.replaceState(history.state, "", setupUrl("home"));
+  if (setupPreview && !activeAccount) {
+    const hash = location.hash.slice(1);
+    const kind = ["plan-editor", "comparison", "order-plan", "open-orders", "exec"].includes(hash) ? "us" : hash;
+    if (params.has("account") || (Object.hasOwn(previewProducts, kind) && !isBaseAccountVisible(kind))) {
+      history.replaceState(history.state, "", setupUrl("home"));
+    }
   }
 
   function addAdditionalAccount(kind, name) {
     if (!Object.hasOwn(previewProducts, kind)) throw new Error("계좌 유형을 선택해 주세요.");
     const number = setupState.accounts.length + 1;
     if (number > 99999999) throw new Error("추가 가능한 가상 계좌를 모두 사용했습니다.");
-    const sameKind = setupState.accounts.filter(account => account.kind === kind).length;
+    const usedNames = new Set(setupState.accounts
+      .filter(account => account.kind === kind && !account.removed).map(account => account.defaultName));
+    if (isBaseAccountVisible(kind)) usedNames.add(previewLabels[kind]);
+    let ordinal = 1;
+    const label = () => ordinal === 1 ? previewLabels[kind] : `${previewLabels[kind]} ${ordinal}`;
+    while (usedNames.has(label())) ordinal++;
     const account = {
       id: String(number),
       number: String(number).padStart(8, "0"),
       kind,
-      defaultName: `${previewLabels[kind]} ${sameKind + 2}`,
+      defaultName: label(),
       scope: newScope(),
     };
     account.scope.settings[nameKey(kind)] = name;
@@ -122,24 +131,17 @@
     return setupState?.removedBaseKinds?.includes(kind) ?? false;
   }
 
+  function isBaseAccountVisible(kind) {
+    if (kind === "home") return true;
+    return !isBaseAccountRemoved(kind) && (setupState.base.linked.includes(kind) ||
+      setupState.draftBaseKinds.includes(kind));
+  }
+
   function isLinkedAccount(kind) {
     const available = activeAccount
       ? activeAccount.kind === kind && !activeAccount.removed
-      : !isBaseAccountRemoved(kind);
+      : isBaseAccountVisible(kind);
     return available && linkedInPreview.has(kind);
-  }
-
-  function markDraft(kind) {
-    if (activeAccount || !Object.hasOwn(previewProducts, kind) || isLinkedAccount(kind) || isBaseAccountRemoved(kind)) {
-      throw new Error("연결 전 가상 계좌를 확인해 주세요.");
-    }
-    const draftBaseKinds = setupState.draftBaseKinds || [];
-    if (draftBaseKinds.includes(kind)) return;
-    const updated = [...draftBaseKinds, kind];
-    if (!storeSetupState({ ...setupState, draftBaseKinds: updated })) {
-      throw new Error("이 탭에 가상 계좌를 저장하지 못했습니다. 브라우저 저장 설정을 확인해 주세요.");
-    }
-    setupState.draftBaseKinds = updated;
   }
 
   function canDeleteDraft(kind) {
@@ -278,10 +280,10 @@
     if (setupPreview) Object.assign(window.browserDemoSetup, {
       addAdditionalAccount,
       listAdditionalAccounts,
-      markDraft,
       canDeleteDraft,
       deleteDraft,
       isBaseAccountRemoved,
+      isBaseAccountVisible,
       isLinkedAccount,
       removeLinkedAccount,
       activeAccountId: activeAccount?.id ?? null,
@@ -307,11 +309,18 @@
   }
 
   function previewOverview(overview) {
-    const accounts = overview.accounts.filter(account => !isBaseAccountRemoved(account.kind))
-      .map(account => linkedInPreview.has(account.kind) ? account : { ...account, ...unlinkedPreview(account.kind) });
+    const byKind = new Map(overview.accounts.map(account => [account.kind, account]));
+    const accounts = overview.accounts.filter(account => isBaseAccountVisible(account.kind))
+      .map(account => setupState.base.linked.includes(account.kind) ? account : { ...account, ...unlinkedPreview(account.kind) });
+    const profileAccounts = listAdditionalAccounts().map(({ id, kind, configured, name, defaultName, href }) => ({
+      ...byKind.get(kind),
+      ...(!configured ? unlinkedPreview(kind) : {}),
+      id, name, default_name: defaultName, href,
+    }));
+    const allAccounts = [...accounts, ...profileAccounts];
     const currencyTotals = overview.currency_totals.map(({ currency }) => {
-      const group = accounts.filter(account => account.currency === currency);
-      const linked = group.filter(account => account.configured);
+      const group = allAccounts.filter(account => account.currency === currency);
+      const linked = group.filter(account => ["ok", "partial"].includes(account.status));
       const sum = field => {
         const values = linked.map(account => account.totals?.[field]).filter(value => value != null);
         return values.length ? values.reduce((total, value) => total + Number(value), 0) : null;
@@ -322,19 +331,22 @@
         partial: group.some(account => account.status !== "ok"),
       };
     });
-    const usdTotal = currencyTotals.find(item => item.currency === "USD")?.total_value;
-    const krwTotal = currencyTotals.find(item => item.currency === "KRW")?.total_value;
+    const combinedComponent = currency => allAccounts.some(account => account.currency === currency && account.configured)
+      ? currencyTotals.find(item => item.currency === currency)?.total_value : 0;
+    const usdTotal = combinedComponent("USD");
+    const krwTotal = combinedComponent("KRW");
     const rate = Number(overview.exchange_rate?.krw_per_usd);
-    const combined = rate > 0 && usdTotal != null && krwTotal != null
+    const combined = allAccounts.some(account => account.configured) && rate > 0 && usdTotal != null && krwTotal != null
       ? { KRW: usdTotal * rate + krwTotal, USD: usdTotal + krwTotal / rate,
           partial: currencyTotals.some(item => item.partial) } : null;
     const summary = {
-      available_count: accounts.filter(account => ["ok", "partial"].includes(account.status)).length,
-      configured_count: accounts.filter(account => account.configured).length,
-      error_count: accounts.filter(account => account.status === "error").length,
-      unconfigured_count: accounts.filter(account => account.status === "unconfigured").length,
+      available_count: allAccounts.filter(account => ["ok", "partial"].includes(account.status)).length,
+      configured_count: allAccounts.filter(account => account.configured).length,
+      error_count: allAccounts.filter(account => account.status === "error").length,
+      unconfigured_count: allAccounts.filter(account => account.status === "unconfigured").length,
     };
-    return { ...overview, accounts, currency_totals: currencyTotals, combined_total: combined, summary };
+    return { ...overview, accounts, profile_accounts: profileAccounts,
+      currency_totals: currencyTotals, combined_total: combined, summary };
   }
 
   function acceptsReconnectSample(body) {
@@ -364,11 +376,11 @@
     const match = /^\/api\/accounts\/([a-z]+)(?:\/(connect|connection|reconnect))?$/.exec(path);
     if (match && Object.hasOwn(previewProducts, match[1])) {
       const [, kind, action] = match;
-      const linked = reconnectPreview || linkedInPreview.has(kind);
+      const linked = reconnectPreview || isLinkedAccount(kind);
       // Never forward credential payloads from either preview to the worker.
       if (method === "POST" && action === "connect") {
-        if (setupPreview && !activeAccount && isBaseAccountRemoved(kind)) {
-          return jsonResponse({ error: "가상 계좌의 연결을 해제했습니다. 홈에서 계좌를 추가해 주세요." }, 410);
+        if (setupPreview && (activeAccount ? activeAccount.kind !== kind : !isBaseAccountVisible(kind))) {
+          return jsonResponse({ error: "등록된 가상 계좌를 찾지 못했습니다. 홈에서 계좌를 추가해 주세요." }, 410);
         }
         if (linked) return jsonResponse({ error: "이미 연결된 가상 계좌입니다." }, 409);
         linkedInPreview.add(kind);
@@ -397,10 +409,12 @@
     if (setupPreview && method === "GET" && path === "/api/status" && !linkedInPreview.has("us")) {
       return jsonResponse({ setup_error: setupText, can_connect: true });
     }
-    if (setupPreview && method === "GET" && path === "/api/overview"
-        && linkedInPreview.size < Object.keys(previewProducts).length) {
+    if (setupPreview && method === "GET" && path === "/api/overview") {
       const response = await demoRequest(path, options);
       return response.ok ? jsonResponse(previewOverview(await response.json())) : response;
+    }
+    if (setupPreview && method === "GET" && path === "/api/history") {
+      return jsonResponse({ enabled: false, currencies: [], combined: [] });
     }
     const response = await demoRequest(path, options);
     if (activeScope && !activeAccount?.removed && method === "POST" && response.ok) {
@@ -485,7 +499,10 @@
         target.searchParams.delete("reconnect");
         target.searchParams.delete("invalid-key");
         target.searchParams.delete("account");
-        if (!active) target.searchParams.set(kind, "1");
+        if (!active) {
+          target.searchParams.set(kind, "1");
+          if (kind === "setup") target.hash = "home";
+        }
         link.href = target.href;
       };
       if (active) link.textContent = "일반 데모로 돌아가기";
@@ -515,10 +532,7 @@
         document.body.dataset.browserDemoReset = "true";
         if (setupPreview) {
           try { sessionStorage.removeItem(setupStateKey); } catch { /* The state exists only in this page. */ }
-          if (activeAccount) {
-            location.replace(setupUrl(activeAccount.kind));
-            return;
-          }
+          history.replaceState(history.state, "", setupUrl("home"));
         }
         location.reload();
       });

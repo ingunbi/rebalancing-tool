@@ -13,7 +13,7 @@ def test_store_survives_new_app_and_preserves_independent_keys(tmp_path):
     settings.save(path,settings.MENU,menu,0)
     assert settings.load(path)[key]==entry
     assert settings.load(path)[key]['value']['buy_limit']=='123000'
-    assert 'price_mode' not in settings.load(path)[key]['value']
+    assert {'price_mode', 'band_pp', 'min_trade', 'unmanaged'}.isdisjoint(settings.load(path)[key]['value'])
     with pytest.raises(settings.Conflict):
         settings.save(path,settings.MENU,settings.KINDS,0)
     assert settings.load(path)[settings.MENU]['value']==menu
@@ -30,6 +30,36 @@ def test_shared_settings_round_trip_explicit_price_mode(tmp_path, mode):
 
     assert settings.load(path)[key] == entry
     assert entry['value']['price_mode'] == mode
+
+
+@pytest.mark.parametrize('kind,unmanaged', [
+    ('domestic', 'ignore'), ('isa', 'sell'), ('pension', None), ('irp', 'ignore'),
+])
+def test_shared_settings_round_trip_comparison_options(tmp_path, kind, unmanaged):
+    path = tmp_path / 'targets.yaml'
+    key = f'balance.{kind}.draft.v1.demo.데모 계좌'
+    options = {'band_pp': '4.25', 'min_trade': '12345', 'unmanaged': unmanaged}
+    value = {'targets': [{'symbol': '111111', 'weight': '50'}], **options}
+
+    entry = settings.save(path, key, value, 0)
+
+    assert settings.load(path)[key] == entry
+    assert {key: entry['value'][key] for key in options} == options
+
+
+@pytest.mark.parametrize('invalid', [
+    {'band_pp': '101'}, {'band_pp': 'NaN'}, {'min_trade': '1.25'},
+    {'min_trade': '-1'}, {'unmanaged': 'unknown'},
+])
+def test_invalid_comparison_options_leave_saved_settings_intact(tmp_path, invalid):
+    path = tmp_path / 'targets.yaml'
+    key = 'balance.isa.draft.v1.demo.데모 계좌'
+    value = {'targets': [{'symbol': '111111', 'weight': '50'}], 'band_pp': '4'}
+    entry = settings.save(path, key, value, 0)
+
+    with pytest.raises(ConfigError):
+        settings.save(path, key, {**value, **invalid}, 1)
+    assert settings.load(path)[key] == entry
 
 
 def test_account_names_are_versioned_independently_of_connection_and_target_data(tmp_path):

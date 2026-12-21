@@ -23,6 +23,15 @@ async function openDemo(page, baseURL, account) {
   return unexpected;
 }
 
+async function demoOverview(page) {
+  return page.evaluate(async () => {
+    const token = document.querySelector('meta[name="rebalancer-token"]').content;
+    const response = await fetch('/api/overview', { headers: { 'X-Rebalancer-Token': token } });
+    if (!response.ok) throw new Error(`Overview request failed: ${response.status}`);
+    return response.json();
+  });
+}
+
 test('home shows about twenty million won across the five demo accounts', async ({ page, baseURL }) => {
   const unexpectedRequests = await openDemo(page, baseURL, 'home');
   const total = page.locator('#home-grand-value');
@@ -310,6 +319,9 @@ test('the demo defaults to the current price and restores optional opposing quot
   await prepare.click();
   await expect(order.locator('#kr-order-review')).toContainText('상대 1호가 지정가');
   await cancel.click();
+  await page.locator('#irp-band').fill('4.25');
+  await page.locator('#irp-min-trade').fill('12345');
+  await page.locator('#irp-unmanaged').selectOption('sell');
   await page.locator('#irp-save').click();
   await expect(page.locator('#irp-message')).toContainText('설정을 서버에 저장했습니다.');
 
@@ -317,11 +329,16 @@ test('the demo defaults to the current price and restores optional opposing quot
   await expect(krResults).toBeVisible({ timeout: 45_000 });
   await krSummary.click();
   await expect(krPrice).toHaveValue('best');
+  await expect(page.locator('#irp-band')).toHaveValue('4.25');
+  await expect(page.locator('#irp-min-trade')).toHaveValue('12,345');
+  await expect(page.locator('#irp-unmanaged')).toHaveValue('sell');
 
   await goTo('isa');
   await expect(krResults).toBeVisible();
   await krSummary.click();
   await expect(krPrice).toHaveValue('current');
+  await expect(page.locator('#irp-band')).toHaveValue('0');
+  await expect(page.locator('#irp-min-trade')).toHaveValue('0');
 
   await goTo('us');
   await usSummary.click();
@@ -464,7 +481,21 @@ test('first-connection demo opens all five forms with isolated sample accounts',
 
   await page.goto('/demo.html?setup=1#home');
   await expect(page.getByRole('button', { name: '연결 체험 다시 시작', exact: true })).toBeEnabled({ timeout: 45_000 });
+  const nav = page.getByRole('navigation', { name: '계좌 화면', exact: true });
+  const cards = page.locator('#home-accounts .home-account-card');
+  await expect(nav.locator('.nav-link:visible')).toHaveCount(1);
+  await expect(cards).toHaveCount(0);
+  const emptyOverview = await demoOverview(page);
+  expect(emptyOverview.summary).toMatchObject({ configured_count: 0, available_count: 0, unconfigured_count: 0 });
+  expect(emptyOverview.currency_totals.every(total => total.total_value === null)).toBe(true);
+  expect(emptyOverview.combined_total).toBeNull();
+  await expect(page.locator('#history-chart')).toBeHidden();
+  await page.goto('/demo.html?setup=1#us');
+  await expect(page).toHaveURL(/[?]setup=1#home$/);
+  await expect(page.getByRole('button', { name: '연결 체험 다시 시작', exact: true })).toBeEnabled({ timeout: 45_000 });
   const setupNames = { us: '첫 해외 계좌', isa: '첫 절세 계좌' };
+  const defaultNames = { us: '미국주식', domestic: '국내주식', isa: 'ISA', pension: '연금저축', irp: '퇴직연금 IRP' };
+  const accountNumbers = new Set();
   const addAccount = page.locator('#home-view').getByRole('button', { name: /계좌 추가$/ });
   const addDialog = page.getByRole('dialog', { name: '계좌 추가', exact: true });
   const addType = addDialog.getByRole('combobox', { name: '계좌 유형', exact: true });
@@ -476,12 +507,16 @@ test('first-connection demo opens all five forms with isolated sample accounts',
       if (!us) await selectAccount('home');
       await addAccount.click();
       await expect(addDialog).toBeVisible();
+      await expect(addType.locator('option')).toHaveCount(5);
       await addType.selectOption(view);
       const chosenName = setupNames[view] || '';
       await addName.fill(chosenName);
       await addDialog.getByRole('button', { name: '계좌 추가', exact: true }).click();
       await expect(addDialog).toBeHidden();
-      await expect(page).toHaveURL(new RegExp(`[?]setup=1#${view}$`));
+      await expect(page).toHaveURL(new RegExp(`[?]setup=1&account=[^#]+#${view}$`));
+      const id = new URL(page.url()).searchParams.get('account');
+      expect(id).toBeTruthy();
+      const accountLink = nav.locator(`[data-account-id="${id}"]`);
       const prefix = us ? 'us-connect' : 'pension-connect';
       const form = page.locator(`#${prefix}`);
       const accountNumber = form.locator(`#${prefix}-account`);
@@ -495,13 +530,22 @@ test('first-connection demo opens all five forms with isolated sample accounts',
       if (us) {
         await selectAccount('home');
         const added = page.locator('#home-accounts [data-kind="us"]');
-        await expect(added).toContainText('추가됨 · API 연결 전');
+        await expect(added.locator('.home-state')).toHaveText('연결 전');
+        const pending = await demoOverview(page);
+        expect(pending.accounts).toEqual([]);
+        expect(pending.profile_accounts).toEqual([expect.objectContaining({ id, configured: false, totals: null })]);
+        expect(pending.summary).toMatchObject({ configured_count: 0, available_count: 0, unconfigured_count: 1 });
         await added.getByRole('link', { name: `${chosenName} API 연결`, exact: true }).click();
         await expect(form).toBeVisible();
       }
       await expect(accountName).toBeEditable();
       await expect(accountName).toHaveValue(chosenName);
-      await expect(accountNumber).toHaveValue(`00000000-${productCode}`);
+      await expect(accountLink).toContainText(chosenName || defaultNames[view]);
+      await expect(accountNumber).toHaveValue(new RegExp(`^\\d{8}-${productCode}$`));
+      const number = (await accountNumber.inputValue()).split('-')[0];
+      expect(number).not.toBe('00000000');
+      expect(accountNumbers.has(number)).toBe(false);
+      accountNumbers.add(number);
       await expect(appKey).toHaveValue('DEMO_APP_KEY');
       await expect(appSecret).toHaveValue('DEMO_APP_SECRET');
       for (const field of [accountNumber, appKey, appSecret]) {
@@ -520,10 +564,8 @@ test('first-connection demo opens all five forms with isolated sample accounts',
       await form.locator('button[type="submit"]').click();
       await expect(form).toBeHidden();
       await expect(connectedView).toBeVisible();
-      if (connectedName) {
-        await expect(page.locator(`.nav-link[data-view="${view}"]`)).toContainText(connectedName);
-        await expect(page.locator(us ? '#portfolio-name' : '#account-title')).toContainText(connectedName);
-      }
+      await expect(accountLink).toContainText(connectedName || defaultNames[view]);
+      await expect(page.locator(us ? '#portfolio-name' : '#account-title')).toContainText(connectedName || defaultNames[view]);
 
       if (us) {
         await expect(usWeight).toHaveValue(/^50(?:\.0+)?$/);
@@ -542,12 +584,13 @@ test('first-connection demo opens all five forms with isolated sample accounts',
   }
 
   await page.getByRole('button', { name: '연결 체험 다시 시작', exact: true }).click();
-  await expect(page.locator('#pension-connect')).toBeVisible({ timeout: 45_000 });
-  await expect(page.locator('#pension-connect-account')).toHaveValue('00000000-29');
+  await expect(page).toHaveURL(/[?]setup=1#home$/);
+  await expect(page.getByRole('button', { name: '연결 체험 다시 시작', exact: true })).toBeEnabled({ timeout: 45_000 });
+  await expect(nav.locator('.nav-link:visible')).toHaveCount(1);
+  await expect(cards).toHaveCount(0);
   const back = page.getByRole('link', { name: '일반 데모로 돌아가기', exact: true });
   await back.click();
-  await expect(page.locator('#pension-connect')).toBeHidden();
-  await expect(page.locator('#account-data')).toBeVisible({ timeout: 45_000 });
+  await expect(cards).toHaveCount(5, { timeout: 45_000 });
   expect(new URL(page.url()).searchParams.has('setup')).toBe(false);
 
   await selectAccount('us');
@@ -558,6 +601,38 @@ test('first-connection demo opens all five forms with isolated sample accounts',
   await selectAccount('domestic');
   await expect(krLimit).toHaveValue('1,234');
   expect(await demoPreferences()).toEqual(ordinaryDemoPreferences);
+  expect(unexpectedRequests).toEqual([]);
+});
+
+test('first-connection demo retains previously linked and registered base accounts', async ({ page, baseURL }) => {
+  const unexpectedRequests = await openDemo(page, baseURL, 'home');
+  await page.evaluate(() => sessionStorage.setItem('balance.public-demo.setup.v1', JSON.stringify({
+    base: {
+      linked: ['us'],
+      settings: {
+        'balance.account-name.v1.us': '기존 가상 해외 계좌',
+        'balance.account-name.v1.domestic': '기존 연결 대기 국내 계좌',
+      },
+      preferences: null,
+    },
+    accounts: [],
+  })));
+  await page.goto('/demo.html?setup=1#home');
+  await expect(page.getByRole('button', { name: '연결 체험 다시 시작', exact: true })).toBeEnabled({ timeout: 45_000 });
+  const nav = page.getByRole('navigation', { name: '계좌 화면', exact: true });
+  const cards = page.locator('#home-accounts .home-account-card');
+  const usLink = nav.locator('.nav-link[data-view="us"]');
+  const domesticLink = nav.locator('.nav-link[data-view="domestic"]');
+  await expect(cards).toHaveCount(2);
+  await expect(nav.locator('.nav-link:visible')).toHaveCount(3);
+  await expect(usLink).toContainText('기존 가상 해외 계좌');
+  await expect(domesticLink).toContainText('기존 연결 대기 국내 계좌');
+  await usLink.click();
+  await expect(page.locator('#plan-view')).toBeVisible();
+  await expect(page.locator('#us-connect')).toBeHidden();
+  await domesticLink.click();
+  await expect(page.locator('#pension-connect')).toBeVisible();
+  await expect(page.getByRole('button', { name: '연결 전 계좌 삭제', exact: true })).toBeVisible();
   expect(unexpectedRequests).toEqual([]);
 });
 
@@ -572,7 +647,6 @@ test('first-connection demo lists accounts of the same type together with separa
   const sidebar = page.getByRole('complementary', { name: '주 메뉴', exact: true });
   const nav = sidebar.getByRole('navigation', { name: '계좌 화면', exact: true });
   const navHome = nav.locator('.nav-link[data-view="home"]');
-  const navFirst = nav.locator('.nav-link[data-view="us"]');
   const otherUsLinks = nav.locator('.nav-link[data-account-kind="us"][data-account-id]');
   const activeLink = nav.locator('a[aria-current="page"]');
   const addAccount = page.locator('#home-view').getByRole('button', { name: /계좌 추가$/ });
@@ -612,32 +686,42 @@ test('first-connection demo lists accounts of the same type together with separa
   await saveWeight(ordinaryWeight);
   await page.goto('/demo.html?setup=1#home');
   await expect(page.getByRole('button', { name: '연결 체험 다시 시작', exact: true })).toBeEnabled({ timeout: 45_000 });
-  await openNewAccount(firstName);
-  await expect(page).toHaveURL(/[?]setup=1#us$/);
-  await expect(accountNumber).toHaveValue('00000000-01');
+  await openNewAccount('');
+  await expect(page).toHaveURL(/[?]setup=1&account=[^#]+#us$/);
+  const firstUrl = page.url();
+  const firstAccountId = new URL(firstUrl).searchParams.get('account');
+  expect(firstAccountId).toBeTruthy();
+  const navFirst = otherUsLinks.and(nav.locator(`[data-account-id="${firstAccountId}"]`));
+  await expect(navFirst).toContainText('미국주식');
+  await expect(navFirst.locator('.nav-account-custom')).toHaveText('미국주식');
+  await expect(accountNumber).toHaveValue(/^\d{8}-01$/);
+  const firstAccountNumber = await accountNumber.inputValue();
+  await form.getByRole('textbox', { name: '계좌 이름', exact: true }).fill(firstName);
   await connect(firstName);
   await expect(weight).toHaveValue(/^50(?:\.0+)?$/);
   await saveWeight('45');
 
   await navHome.click();
-  await openNewAccount(initialSecondName);
+  await openNewAccount('');
   await expect(page).toHaveURL(/[?]setup=1&account=[^#]+#us$/);
   await expect(accountNumber).toHaveValue(/^\d{8}-01$/);
-  await expect(accountNumber).not.toHaveValue('00000000-01');
+  await expect(accountNumber).not.toHaveValue(firstAccountNumber);
   await expect(accountNumber).toHaveJSProperty('readOnly', true);
   const secondAccountId = new URL(page.url()).searchParams.get('account');
   expect(secondAccountId).toBeTruthy();
   const navSecond = otherUsLinks.and(nav.locator(`[data-account-id="${secondAccountId}"]`));
-  const firstUrl = new URL('/demo.html?setup=1#us', baseURL).href;
   const secondUrl = new URL(firstUrl);
   secondUrl.searchParams.set('account', secondAccountId);
+  await expect(navSecond.locator('.nav-account-custom')).toHaveText('미국주식 2');
+  await form.getByRole('textbox', { name: '계좌 이름', exact: true }).fill(initialSecondName);
   await connect(initialSecondName);
   await expect(sidebar.getByRole('navigation')).toHaveCount(1);
   await expect(sidebar.getByText('추가 계좌', { exact: true })).toHaveCount(0);
   await expect(navFirst).toContainText(firstName);
   await expect(navSecond).toContainText(initialSecondName);
   await expect(navSecond).toHaveAttribute('aria-current', 'page');
-  await expect(nav.locator('.nav-link[data-view="us"] + .nav-link')).toHaveAttribute('data-account-id', secondAccountId);
+  await expect(otherUsLinks.first()).toHaveAttribute('data-account-id', firstAccountId);
+  await expect(otherUsLinks.last()).toHaveAttribute('data-account-id', secondAccountId);
   await expect(navSecond.locator('svg path')).toHaveAttribute('d', await navFirst.locator('svg path').getAttribute('d'));
   await expect(navSecond.locator('small')).toHaveText(await navFirst.locator('small').innerText());
   await expect(navFirst.locator('.nav-grip')).toBeVisible();
@@ -669,18 +753,29 @@ test('first-connection demo lists accounts of the same type together with separa
   await expect(navSecond).not.toContainText(initialSecondName);
   await expect(navSecond).toHaveAttribute('aria-current', 'page');
 
-  const linkAfterDomestic = nav.locator('.nav-link[data-view="domestic"] + .nav-link');
-  await navSecond.locator('.nav-grip').press('ArrowDown');
-  await expect(linkAfterDomestic).toHaveAttribute('data-account-id', secondAccountId);
+  await navSecond.locator('.nav-grip').press('ArrowUp');
+  await expect(otherUsLinks.first()).toHaveAttribute('data-account-id', secondAccountId);
   await expect(page.getByRole('status').filter({ hasText: '메뉴 순서를 저장했습니다.' })).toHaveCount(1);
 
   await navHome.click();
   await expect(navHome).toHaveAttribute('aria-current', 'page');
   await expect(activeLink).toHaveCount(1);
-  await expect(linkAfterDomestic).toHaveAttribute('data-account-id', secondAccountId);
+  await expect(otherUsLinks.first()).toHaveAttribute('data-account-id', secondAccountId);
   await expect(accountCards).toHaveCount(2);
-  await expect(cardNamed(firstName)).toBeVisible();
+  await expect(cardNamed(firstName)).toHaveAttribute('data-account-id', firstAccountId);
   await expect(cardNamed(secondName)).toHaveAttribute('data-account-id', secondAccountId);
+  const overview = await demoOverview(page);
+  expect(overview.accounts).toEqual([]);
+  expect(overview.profile_accounts.map(account => account.id).sort()).toEqual([firstAccountId, secondAccountId].sort());
+  expect(overview.summary).toMatchObject({ configured_count: 2, available_count: 2 });
+  const expectedUsd = overview.profile_accounts.reduce((sum, account) => sum + Number(account.totals.total_value), 0);
+  expect(overview.currency_totals.find(total => total.currency === 'USD').total_value).toBeCloseTo(expectedUsd);
+  expect(expectedUsd).toBeGreaterThan(0);
+  const won = value => `${value.toLocaleString('ko-KR', { maximumFractionDigits: 0 })}원`;
+  await expect(page.locator('#home-grand-value')).toHaveText(won(overview.combined_total.KRW));
+  for (const card of [cardNamed(firstName), cardNamed(secondName)]) {
+    await expect(card.locator('.home-account-value')).toHaveText(/^\d[\d,]*원$/);
+  }
   await expect(navFirst).toContainText(firstName);
   await expect.poll(() => navFirst.evaluate(link => link.href)).toBe(firstUrl);
   await expect.poll(() => navSecond.evaluate(link => link.href)).toBe(secondUrl.href);
@@ -725,7 +820,6 @@ test('first-connection demo deletes only the selected unconnected draft', async 
   const nav = page.getByRole('navigation', { name: '계좌 화면', exact: true });
   const navHome = nav.locator('a[data-view="home"]');
   const navUS = nav.locator('a[data-view="us"]');
-  const navDomestic = nav.locator('a[data-view="domestic"]');
   const namedLink = name => nav.getByRole('link', { name: new RegExp(name) });
   const card = name => page.locator('#home-accounts .home-account-card').filter({
     has: page.getByRole('heading', { name, exact: true }),
@@ -753,10 +847,6 @@ test('first-connection demo deletes only the selected unconnected draft', async 
 
   await page.goto('/demo.html?setup=1#home');
   await expect(page.getByRole('button', { name: '연결 체험 다시 시작', exact: true })).toBeEnabled({ timeout: 45_000 });
-  await navDomestic.click();
-  await expect(domesticForm).toBeVisible();
-  await expect(deleteButton).toBeHidden();
-  await navHome.click();
   await addAccount('domestic', activeName, domesticForm);
   await expect(deleteButton).toBeVisible();
   await domesticForm.locator('button[type="submit"]').click();
@@ -795,7 +885,7 @@ test('first-connection demo deletes only the selected unconnected draft', async 
   await expect(deleteButton).toBeVisible();
   await navHome.click();
   await addAccount('us', baseDraftName, usForm);
-  await expect(page).toHaveURL(/[?]setup=1#us$/);
+  await expect(page).toHaveURL(/[?]setup=1&account=[^#]+#us$/);
   await deleteButton.click();
   await expect(deleteDialog).toContainText(baseDraftName);
   await confirmDelete.click();
@@ -850,6 +940,8 @@ test('first-connection demo unlinks only the selected connected account', async 
   await expect(unlinkButton).toBeHidden();
   await page.goto('/demo.html?setup=1#home');
   await addUsAccount(baseName);
+  const baseUrl = page.url();
+  expect(new URL(baseUrl).searchParams.get('account')).toBeTruthy();
   await saveWeight('44');
   await navHome.click();
   await addUsAccount(secondName);
@@ -900,7 +992,7 @@ test('first-connection demo unlinks only the selected connected account', async 
     await expect(weight).toHaveValue(/^50(?:\.0+)?$/);
     await saveWeight('39');
 
-    await navBase.click();
+    await namedLink(baseName).click();
     await expect(weight).toHaveValue('44');
     await unlinkButton.click();
     await expect(unlinkDialog).toContainText(baseName);
@@ -911,7 +1003,7 @@ test('first-connection demo unlinks only the selected connected account', async 
     await expect(card(baseName)).toHaveCount(0);
     await expect(card(replacementName)).toBeVisible();
 
-    await page.goto('/demo.html?setup=1#us');
+    await page.goto(baseUrl);
     await expect(page).toHaveURL(/[?]setup=1#home$/);
     await expect(navBase).toBeHidden();
     await namedLink(replacementName).click();

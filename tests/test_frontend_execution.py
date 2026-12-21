@@ -548,6 +548,24 @@ test('won accounts preserve saved and legacy order prices without sharing them a
   }
 });
 
+test('won accounts restore saved comparison options including an explicit unmanaged choice', async t => {
+  const cases = [
+    ['existing account', {unmanaged: 'sell'}, false, 'sell'],
+    ['scoped account explicitly includes every holding', {unmanaged: null}, true, ''],
+    ['scoped account without a saved choice', {}, true, 'ignore'],
+  ];
+  for (const [label, options, scoped, expected] of cases) {
+    await t.test(label, async () => {
+      const {element, loadWonPlanner} = await app();
+      const saved = {band_pp: '4.25', min_trade: '12345', ...options};
+      await loadWonPlanner([], {saved, scoped});
+      assert.equal(element('irp-band').value, '4.25');
+      assert.equal(element('irp-min-trade').value, '12,345');
+      assert.equal(element('irp-unmanaged').value, expected);
+    });
+  }
+});
+
 test('edited US tickers keep the cash draft and require comparison before saving', async () => {
   const edited = {symbols: ['AAA', 'QQQ'], weights: {AAA: '50', QQQ: '30'},
     cash_usage: {mode: 'amount', value: '75.25'}, buy_limit: null, price_mode: 'current'};

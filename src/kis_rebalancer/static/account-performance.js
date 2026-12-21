@@ -8,7 +8,8 @@
   const navigationReady=()=>!profiles?.canAdd||profiles.navigationLoaded();
   function availableKinds(){
     const activeKind=profiles?.activeKind||demoSetup?.listAdditionalAccounts?.().find(item=>item.id===demoSetup.activeAccountId)?.kind;
-    return activeKind?[activeKind]:kinds.filter(kind=>!profiles?.isBaseUnlinked(kind)&&!demoSetup?.isBaseAccountRemoved?.(kind));
+    return activeKind?[activeKind]:kinds.filter(kind=>window.isBaseAccountVisible?.(kind)
+      ?? (!profiles?.isBaseUnlinked?.(kind)&&!demoSetup?.isBaseAccountRemoved?.(kind)));
   }
   let account='us', history=[], fills=[], generation=0, fillStatus='', historyError='', routed=false;
   const view=()=>kinds.includes(location.hash.slice(1))?location.hash.slice(1):['','home','main-content'].includes(location.hash.slice(1))?null:'us';
@@ -94,6 +95,8 @@
   function select(kind){if(account!==kind){fills=[];fillStatus='';el('fills-symbol').value='';}account=kind;el('fills-account').value=kind;renderChart();renderFills();loadFills();}
   function updateAccountOptions(){
     const choices=availableKinds();
+    el('account-performance').hidden=!choices.length;
+    el('broker-fills').hidden=!choices.length;
     const picker=el('fills-account');
     for(const option of picker.options||[]) option.hidden=option.disabled=!choices.includes(option.value);
     picker.disabled=!navigationReady()||Boolean(view())||!choices.length;

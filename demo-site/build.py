@@ -24,7 +24,7 @@ RUNTIME_FILES = ("pyodide.mjs", "pyodide.asm.mjs", "pyodide.asm.wasm", "pyodide-
 DEMO_BANNER = """    <div class="callout" style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 14px">
       <span id="browser-demo-status" role="status">공개 데모 · 가상 계좌를 불러오고 있습니다. 첫 접속은 조금 걸릴 수 있습니다.</span>
       <div style="display:flex; flex-wrap:wrap; gap:8px">
-        <a id="browser-demo-setup-link" class="btn small" href="?setup=1#us">최초 계좌 연결 체험</a>
+        <a id="browser-demo-setup-link" class="btn small" href="?setup=1#home">최초 계좌 연결 체험</a>
         <a id="browser-demo-reconnect-link" class="btn small" href="?reconnect=1#us">API 키 재연결 체험</a>
         <button id="browser-demo-invalidate-key" class="btn small" type="button" hidden>기존 가상 키 무효화</button>
       </div>
@@ -149,6 +149,7 @@ def build(output: Path, *, site: bool = False) -> None:
         "__ACCOUNT_SCOPE_ID__": "",
         "__ACCOUNT_SCOPE_KIND__": "",
         "__ACCOUNT_SCOPE_NAME__": "",
+        "__VISIBLE_BASE_ACCOUNTS__": "us,domestic,isa,pension,irp",
     }
     for marker, value in demo_metadata.items():
         html = html.replace(marker, value)

@@ -132,25 +132,64 @@ class AccountDispatch:
             if app.scope_profile.kind == "us":
                 app.restore_auto_execution()
 
+    def _profile_identity(self, profile: Profile, *, load_saved: bool = True) -> dict:
+        name = profile.default_name
+        if load_saved:
+            labels = shared_settings.load(profile.targets_path)
+            name = labels.get(f"balance.account-name.v1.{profile.kind}", {}).get("value") or name
+        return {"id": profile.id, "kind": profile.kind, "name": name, "default_name": profile.default_name,
+                "href": f"/?account={profile.id}#{profile.kind}"}
+
     def _profile_details(self, profile) -> dict | None:
         app = self._app(profile)
         if app is None:
             return None
         provider = app.account_provider
         connected = provider.account_connection(profile.kind)
-        labels = shared_settings.load(profile.targets_path)
-        name = labels.get(f"balance.account-name.v1.{profile.kind}", {}).get("value")
         return {
-            "id": profile.id, "kind": profile.kind,
-            "name": name or profile.default_name, "default_name": profile.default_name,
+            **self._profile_identity(profile),
             "configured": connected is not None,
             "can_delete": connected is None and self.store.can_delete(profile),
-            "href": f"/?account={profile.id}#{profile.kind}",
         }
 
     def profiles(self) -> dict:
         return {"profiles": [details for profile in self.store.list()
                              if (details := self._profile_details(profile)) is not None]}
+
+    def overview_accounts(self) -> tuple[list[dict], dict | None]:
+        from .web import ACCOUNT_TITLES, _overview_error
+
+        accounts = []
+        exchange_rate = None
+        for profile in self.store.list(strict=False):
+            app = self._app(profile)
+            if app is None:
+                continue
+            kind = profile.kind
+            currency = "USD" if kind == "us" else "KRW"
+            title = "한국투자 미국주식" if kind == "us" else ACCOUNT_TITLES[kind]
+            # _app() releases the registry lock before the scoped lock is acquired.
+            # Scoped connection/unlink operations acquire these in the opposite order.
+            with app._lock:
+                if not self.store.active(profile):
+                    continue
+                identity = self._profile_identity(profile, load_saved=False)
+                try:
+                    identity = self._profile_identity(profile)
+                    connection = app.account_provider.account_connection(kind)
+                    if connection is None:
+                        row = {**_overview_error(kind, title, currency), "configured": False,
+                               "status": "unconfigured", "error": "", "setup_message": "계좌를 연결해 주세요."}
+                    else:
+                        row = app._overview_us() if kind == "us" else app._overview_kr(kind)
+                        if not row["configured"]:
+                            row = _overview_error(kind, title, currency)
+                except Exception:
+                    row = _overview_error(kind, title, currency)
+                rate = row.pop("exchange_rate", None)
+                exchange_rate = exchange_rate or rate
+                accounts.append({**row, **identity})
+        return accounts, exchange_rate
 
     def navigation(self, method: str, data: dict) -> dict:
         from .web import HttpError
@@ -175,12 +214,15 @@ class AccountDispatch:
                 if match:
                     base_names[match.group(1)] = entry["value"]
             return {**self.profiles(), "base_names": base_names, "order": entries.get(shared_settings.MENU),
-                    "base_unlinked": sorted(self._base_unlinked.kinds)}
+                    "base_unlinked": sorted(self._base_unlinked.kinds),
+                    "base_visible": list(self.parent.visible_base_kinds(entries))}
 
     def create(self, data: dict) -> dict:
         if set(data) != {"kind", "name"}:
             raise ConfigError("계좌 유형과 이름을 확인해 주세요.")
-        return self._profile_details(self.store.create(data["kind"], data["name"]))
+        return self._profile_details(self.store.create(
+            data["kind"], data["name"], base_visible=data["kind"] in self.parent.visible_base_kinds(),
+        ))
 
     def delete_draft(self, id: str) -> dict:
         from .web import HttpError

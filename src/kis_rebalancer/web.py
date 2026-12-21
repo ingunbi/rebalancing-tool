@@ -32,7 +32,10 @@ from urllib.parse import urlsplit
 import requests
 
 from .broker import Broker
-from .config import ConfigError, load_targets, portfolio_name, read_mock_sell_tr_id, read_overseas_credentials as load_credentials
+from .config import (
+    ConfigError, load_targets, portfolio_name, read_account_credentials, read_mock_sell_tr_id,
+    read_overseas_credentials as load_credentials,
+)
 from .domestic import AccountProvider, settlement_cash
 from .engine import (
     NY,
@@ -522,6 +525,7 @@ class WebApp:
             content = content.replace(b"__ACCOUNT_SCOPE_ID__", profile.id.encode() if profile else b"")
             content = content.replace(b"__ACCOUNT_SCOPE_KIND__", profile.kind.encode() if profile else b"")
             content = content.replace(b"__ACCOUNT_SCOPE_NAME__", escape(profile.default_name).encode() if profile else b"")
+            content = content.replace(b"__VISIBLE_BASE_ACCOUNTS__", ",".join(self.visible_base_kinds()).encode())
         security = {
             "Cache-Control": "no-store",
             "Content-Security-Policy": CSP,
@@ -598,7 +602,7 @@ class WebApp:
             case "GET", ["status"]:
                 return self.status()
             case "GET", ["overview"]:
-                return self.overview()
+                return self.overview(include_profiles=True)
             case ("GET", ["fills", kind] | ["fills", kind, "refresh"]) if kind in ("us", "domestic", "pension", "irp", "isa"):
                 return self.execution_history(kind, refresh=len(parts) == 3)
             case "GET", ["trade-history"]:
@@ -702,12 +706,48 @@ class WebApp:
             raise HttpError(404, "등록된 추가 계좌를 찾을 수 없습니다.", "account_not_found")
 
     def _unlinked_base_kinds(self) -> set[str]:
-        if self.account_dispatch is None:
-            return set()
-        return {kind for kind in AccountProvider.connection_kinds if self.account_dispatch.base_unlinked(kind)}
+        if self.account_dispatch is not None:
+            return {kind for kind in AccountProvider.connection_kinds if self.account_dispatch.base_unlinked(kind)}
+        if self.scope_profile is None and isinstance(self.account_provider, AccountProvider) and not self.account_provider.demo:
+            from .account_profiles import BaseUnlinkedAccounts
+
+            return set(BaseUnlinkedAccounts(self.targets_path).kinds)
+        return set()
+
+    def visible_base_kinds(self, entries: dict | None = None) -> tuple[str, ...]:
+        """Real base accounts come from local credentials or explicitly saved legacy settings."""
+        if self.navigation_dispatch is not None:
+            return self.navigation_dispatch.parent.visible_base_kinds(entries)
+        unlinked = self._unlinked_base_kinds()
+        kinds = tuple(kind for kind in AccountProvider.connection_kinds if kind not in unlinked)
+        provider = self.account_provider
+        if not isinstance(provider, AccountProvider) or provider.demo:
+            return kinds
+        if entries is None:
+            try:
+                entries = shared_settings.load(self.targets_path)
+            except ConfigError:
+                # The settings endpoint reports corruption separately. Keep configured accounts accessible.
+                entries = {}
+        registered = set()
+        for key in entries:
+            match = shared_settings.ACCOUNT_NAME.fullmatch(key) or shared_settings.DRAFT.fullmatch(key)
+            if match:
+                registered.add(match.group(1))
+        if preferences.path_for(self.targets_path).is_file():
+            registered.add("us")
+        for kind in kinds:
+            if kind in registered:
+                continue
+            try:
+                if read_account_credentials(provider.env_file, kind) is not None:
+                    registered.add(kind)
+            except (ConfigError, OSError, UnicodeError):
+                continue
+        return tuple(kind for kind in kinds if kind in registered)
 
     def _require_available_account(self, kind: str) -> None:
-        if self.account_dispatch is not None and self.account_dispatch.base_unlinked(kind):
+        if kind in self._unlinked_base_kinds():
             raise HttpError(404, "연결을 해제한 계좌입니다. 홈에서 계좌를 선택해 주세요.", "account_unlinked")
 
     def _check_account_route(self, method: str, parts: list[str], data: dict) -> None:
@@ -749,8 +789,8 @@ class WebApp:
         if self.account_provider is not None:
             provided = {profile["kind"]: profile for profile in self.account_provider.profiles()}
         # 연금·ISA는 각각의 계좌 연결이 필요합니다. 기본 계좌나 과거 보유내역으로 대체하지 않습니다.
-        unlinked = self._unlinked_base_kinds()
-        return {"accounts": [provided.get(kind) or unconfigured_account(kind) for kind in ACCOUNT_TITLES if kind not in unlinked]}
+        visible = set(ACCOUNT_TITLES) if self.scope_profile else set(self.visible_base_kinds())
+        return {"accounts": [provided.get(kind) or unconfigured_account(kind) for kind in ACCOUNT_TITLES if kind in visible]}
 
     def _account_connect_enabled(self) -> bool:
         return self.auth is not None and isinstance(self.account_provider, AccountProvider) and not self.account_provider.demo
@@ -840,46 +880,56 @@ class WebApp:
         return HttpError(502, "한투 인증에 실패했습니다. 새 App Key와 App Secret으로 다시 연결해 주세요.",
                          "kis_credentials_invalid")
 
-    def overview(self) -> dict:
+    def _overview_kr(self, kind: str) -> dict:
+        try:
+            snapshot = self.account_snapshot(kind)
+            totals = snapshot.get("totals") or {}
+            holdings = _overview_number(totals.get("holdings_value"))
+            cash = _overview_number(settlement_cash(totals))
+            configured = snapshot["configured"]
+            # 일반계좌 총평가에는 다른 통화/시장 자산이 포함될 수 있습니다.
+            # 체결된 주식과 아직 정산되지 않은 매수대금을 중복으로 합산하지 않습니다.
+            return {
+                **{key: snapshot.get(key) for key in (
+                    "kind", "title", "broker", "source", "env", "account", "configured", "as_of", "setup_message",
+                )},
+                "currency": "KRW",
+                "status": ("ok" if holdings is not None and cash is not None else "partial") if configured else "unconfigured",
+                "totals": _overview_totals(holdings, cash, totals.get("purchase_value"), totals.get("pnl")) if configured else None,
+                "cash_label": "D+2 정산예수금" if "cash_d2" in totals else "원화 예수금",
+                "cash_note": "정산예수금과 주문가능금액은 다를 수 있습니다.",
+                "holding_count": len(snapshot.get("holdings", [])) if configured else None,
+                "notes": snapshot.get("notes", []),
+            }
+        except Exception:
+            # 외부 예외에는 원문 계좌번호와 URL이 포함될 수 있습니다.
+            return _overview_error(kind, ACCOUNT_TITLES[kind], "KRW")
+
+    def overview(self, *, include_profiles: bool = False) -> dict:
         """계좌별 읽기 전용 잔고와 환산 총액을 조회합니다."""
         self._require_active_scope()
-        unlinked = self._unlinked_base_kinds()
+        visible = set(AccountProvider.connection_kinds) if self.scope_profile else set(self.visible_base_kinds())
         accounts = []
         exchange_rate = None
-        if "us" not in unlinked:
+        if "us" in visible:
             us = self._overview_us()
             exchange_rate = us.pop('exchange_rate', None)
             accounts.append(us)
         for kind in ACCOUNT_TITLES:
-            if kind in unlinked:
-                continue
-            try:
-                snapshot = self.account_snapshot(kind)
-                totals = snapshot.get("totals") or {}
-                holdings = _overview_number(totals.get("holdings_value"))
-                cash = _overview_number(settlement_cash(totals))
-                configured = snapshot["configured"]
-                # 일반계좌 총평가에는 다른 통화/시장 자산이 포함될 수 있습니다.
-                # 체결된 주식과 아직 정산되지 않은 매수대금을 중복으로 합산하지 않습니다.
-                accounts.append({
-                    **{key: snapshot.get(key) for key in (
-                        "kind", "title", "broker", "source", "env", "account", "configured", "as_of", "setup_message",
-                    )},
-                    "currency": "KRW",
-                    "status": ("ok" if holdings is not None and cash is not None else "partial") if configured else "unconfigured",
-                    "totals": _overview_totals(holdings, cash, totals.get("purchase_value"), totals.get("pnl")) if configured else None,
-                    "cash_label": "D+2 정산예수금" if "cash_d2" in totals else "원화 예수금",
-                    "cash_note": "정산예수금과 주문가능금액은 다를 수 있습니다.",
-                    "holding_count": len(snapshot.get("holdings", [])) if configured else None,
-                    "notes": snapshot.get("notes", []),
-                })
-            except Exception:
-                # 외부 예외에는 원문 계좌번호와 URL이 포함될 수 있습니다.
-                accounts.append(_overview_error(kind, ACCOUNT_TITLES[kind], "KRW"))
+            if kind in visible:
+                accounts.append(self._overview_kr(kind))
+
+        # The home reads each independent account. Daily records still use only the base
+        # rows (or a single scoped app) because their schema is keyed by account kind.
+        profile_accounts = []
+        if include_profiles and self.account_dispatch is not None:
+            profile_accounts, profile_rate = self.account_dispatch.overview_accounts()
+            exchange_rate = exchange_rate or profile_rate
+        all_accounts = accounts + profile_accounts
 
         currencies = []
         for currency in ("USD", "KRW"):
-            group = [account for account in accounts if account["currency"] == currency]
+            group = [account for account in all_accounts if account["currency"] == currency]
             available = [account for account in group if account["status"] in ("ok", "partial")]
             sums = {}
             for field_name in ("holdings_value", "cash"):
@@ -894,20 +944,31 @@ class WebApp:
             })
         combined_total = None
         usd_total, krw_total = (_overview_number(item['total_value']) for item in currencies)
-        if exchange_rate and usd_total is not None and krw_total is not None:
-            rate = Decimal(exchange_rate['krw_per_usd'])
-            combined_total = {'KRW': str(usd_total * rate + krw_total), 'USD': str(usd_total + krw_total / rate),
-                              'partial': any(item['partial'] for item in currencies)}
+        configured_currencies = {account["currency"] for account in all_accounts if account["configured"]}
+        # A currency with only drafts has no connected assets. A connected account whose
+        # balance is unavailable is unknown and must not be treated as zero.
+        if usd_total is not None or krw_total is not None:
+            partial = any(item['partial'] for item in currencies)
+            usd = Decimal(0) if "USD" not in configured_currencies else usd_total
+            krw = Decimal(0) if "KRW" not in configured_currencies else krw_total
+            if exchange_rate and usd is not None and krw is not None:
+                rate = Decimal(exchange_rate['krw_per_usd'])
+                combined_total = {'KRW': str(usd * rate + krw), 'USD': str(usd + krw / rate), 'partial': partial}
+            elif configured_currencies == {"KRW"} and krw_total is not None:
+                combined_total = {'KRW': str(krw_total), 'USD': None, 'partial': partial}
+            elif configured_currencies == {"USD"} and usd_total is not None:
+                combined_total = {'KRW': None, 'USD': str(usd_total), 'partial': partial}
         result = {
             "as_of": datetime.now(timezone.utc).isoformat(), "accounts": accounts,
+            "profile_accounts": profile_accounts,
             "currency_totals": currencies,
             "exchange_rate": exchange_rate, "combined_total": combined_total,
             # 미국·국내가 같은 일반계좌일 수 있으므로 물리적 계좌 수가 아닌 조회 영역 수입니다.
             "summary": {
-                "available_count": sum(account["status"] in ("ok", "partial") for account in accounts),
-                "configured_count": sum(bool(account["configured"]) for account in accounts),
-                "error_count": sum(account["status"] == "error" for account in accounts),
-                "unconfigured_count": sum(account["status"] == "unconfigured" for account in accounts),
+                "available_count": sum(account["status"] in ("ok", "partial") for account in all_accounts),
+                "configured_count": sum(bool(account["configured"]) for account in all_accounts),
+                "error_count": sum(account["status"] == "error" for account in all_accounts),
+                "unconfigured_count": sum(account["status"] == "unconfigured" for account in all_accounts),
             },
         }
 
@@ -1847,9 +1908,8 @@ def serve(*, targets_path: str, env_file: str, demo: bool, port: int, open_brows
                 return {}  # 원본 통화 기록은 환율 조회가 실패해도 보여 줍니다.
 
     # 데모는 예시 추이를 메모리에만 두고 파일에 쓰지 않습니다.
-    history_store = (history_mod.MemoryHistoryStore(history_mod.demo_records(datetime.now(history_mod.KST).date()))
-                     if demo else history_mod.HistoryStore(Path(targets_path).parent / "history" / "daily.json",
-                                                           lookup_rates=history_rates))
+    history_store = (None if demo else history_mod.HistoryStore(Path(targets_path).parent / "history" / "daily.json",
+                                                               lookup_rates=history_rates))
     try:
         server = bind(port, tries=1) if public_origin else bind(port)
     except OSError as e:
@@ -1865,6 +1925,10 @@ def serve(*, targets_path: str, env_file: str, demo: bool, port: int, open_brows
         account_provider=AccountProvider(env_file=env_file, demo=demo),
         history=history_store,
     )
+    if demo:
+        app.history = history_mod.MemoryHistoryStore(history_mod.demo_records(
+            datetime.now(history_mod.KST).date(), closing_accounts=history_mod.entries_from_overview(app.overview()),
+        ))
     if auth is not None and not demo:
         from .account_dispatch import AccountDispatch
 

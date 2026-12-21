@@ -6,12 +6,13 @@ import os
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
 import requests
 
-from kis_rebalancer import kr_orders, shared_settings, web_auth
+from kis_rebalancer import kr_orders, preferences, shared_settings, web_auth
 from kis_rebalancer.account_dispatch import AccountDispatch
 from kis_rebalancer.demo import DemoBroker
 from kis_rebalancer.domestic import AccountProvider
@@ -264,7 +265,8 @@ def test_account_navigation_shares_only_the_menu_across_profiles(app_setup):
 
     alias_key = "balance.account-name.v1.us"
     assert _call(app, headers, "/api/settings", {"key": alias_key, "value": "기존 계좌", "version": 0}).status == 200
-    expected = {"profiles": [first, second], "base_names": {"us": "기존 계좌"}, "order": None, "base_unlinked": []}
+    expected = {"profiles": [first, second], "base_names": {"us": "기존 계좌"}, "order": None,
+                "base_unlinked": [], "base_visible": ["us", "domestic"]}
     assert json.loads(_call(app, scoped, first_path).body) == expected
     assert json.loads(_call(app, headers, path).body) == expected
 
@@ -288,6 +290,151 @@ def test_account_navigation_shares_only_the_menu_across_profiles(app_setup):
     scoped_settings = json.loads(_call(app, scoped, first_settings).body)["entries"]
     assert scoped_settings == {alias_key: {"value": first["name"], "version": 1}}
     assert {file: file.read_bytes() for file in untouched} == before
+
+
+def test_empty_install_has_no_legacy_accounts_and_can_add_the_first_profile(app_setup):
+    app, headers, primary_env, targets = app_setup
+    primary_env.write_text("")
+    original = {path: path.read_bytes() for path in (primary_env, targets)}
+    navigation = json.loads(_call(app, headers, "/api/account-navigation").body)
+    assert navigation["base_visible"] == [] and navigation["profiles"] == []
+    assert navigation["base_unlinked"] == []
+    assert json.loads(_call(app, headers, "/api/accounts").body)["accounts"] == []
+    overview = json.loads(_call(app, headers, "/api/overview").body)
+    assert overview["accounts"] == [] and overview["summary"]["unconfigured_count"] == 0
+    assert b'name="visible-base-accounts" content=""' in _call(app, headers, "/").body
+    assert not app.account_dispatch.store.root.exists()
+    assert {path: path.read_bytes() for path in original} == original
+
+    # New accounts are explicit, and two accounts of the same kind remain independent.
+    first = _account(app, headers, kind="us", name="")
+    second = _account(app, headers, kind="us", name="")
+    domestic = _account(app, headers, kind="domestic", name="")
+    assert [profile["name"] for profile in (first, second, domestic)] == ["미국주식", "미국주식 2", "국내주식"]
+    fresh = json.loads(_call(app, headers, "/api/account-navigation").body)
+    assert fresh["base_visible"] == [] and len(fresh["profiles"]) == 3
+    scoped = {**headers, "x-rebalancer-token": _token(app, headers, first)}
+    assert b'name="visible-base-accounts" content=""' in _call(app, scoped, f"/?account={first['id']}").body
+    assert json.loads(_call(app, scoped, _scoped("/api/account-navigation", first)).body) == fresh
+    assert {path: path.read_bytes() for path in original} == original
+
+
+def test_legacy_account_visibility_preserves_names_drafts_preferences_and_unlinks(app_setup):
+    app, headers, primary_env, targets = app_setup
+    # Existing general-account credentials show its legacy US/domestic views without querying.
+    navigation = json.loads(_call(app, headers, "/api/account-navigation").body)
+    assert navigation["base_visible"] == ["us", "domestic"]
+    assert _account(app, headers, name="")["name"] == "미국주식 2"
+
+    # Saved legacy names can be explicitly blank; drafts and US web preference files also count.
+    primary_env.write_text("")
+    shared_settings.save(targets, "balance.account-name.v1.pension", "", 0)
+    shared_settings.save(targets, "balance.irp.draft.v1.real.12****34-29", {
+        "targets": [{"symbol": "005930", "weight": "50"}],
+    }, 0)
+    preferences.path_for(targets).write_text("{}")
+    navigation = json.loads(_call(app, headers, "/api/account-navigation").body)
+    assert navigation["base_visible"] == ["us", "pension", "irp"]
+    assert b'name="visible-base-accounts" content="us,pension,irp"' in _call(app, headers, "/").body
+    app.account_dispatch.unlink_base("pension")
+    assert json.loads(_call(app, headers, "/api/account-navigation").body)["base_visible"] == ["us", "irp"]
+    # Visibility is retained even if the local server is started without password protection.
+    app.auth = None
+    app.account_dispatch = None
+    assert b'name="visible-base-accounts" content="us,irp"' in _call(app, headers, "/").body
+    assert _call(app, headers, "/api/accounts/pension").status == 404
+
+
+def test_no_password_install_has_no_legacy_base_accounts(app_setup):
+    app, headers, primary_env, _ = app_setup
+    primary_env.write_text("")
+    app.auth = None
+    app.account_dispatch = None
+    assert b'name="visible-base-accounts" content=""' in _call(app, headers, "/").body
+    assert json.loads(_call(app, headers, "/api/overview").body)["accounts"] == []
+
+
+def test_home_totals_include_same_type_profiles_once_and_keep_daily_history_separate(app_setup, monkeypatch):
+    app, headers, primary_env, _ = app_setup
+    primary_env.write_text("")
+
+    class OverviewClient(FakeClient):
+        def request(self, method, path, tr_id, *, params, **kwargs):
+            super().request(method, path, tr_id, params=params, **kwargs)
+            amount = {"11111111": "1000", "22222222": "2500"}[self.creds.account_no]
+            return {"output1": [], "output2": [{"dnca_tot_amt": amount, "tot_evlu_amt": amount}]}, {}
+
+    app.account_dispatch.client_factory = OverviewClient
+    first = _account(app, headers, kind="domestic", name="첫 계좌")
+    second = _account(app, headers, kind="domestic", name="둘째 계좌")
+    draft = _account(app, headers, kind="us", name="연결 전")
+    for profile, account in ((first, "11111111"), (second, "22222222")):
+        scoped = {**headers, "x-rebalancer-token": _token(app, headers, profile)}
+        assert _call(app, scoped, _scoped("/api/accounts/domestic/connect", profile),
+                     _connection(account, kind="domestic")).status == 200
+
+    draft_app = app.account_dispatch._app(app.account_dispatch.store.get(draft["id"]))
+    monkeypatch.setattr(draft_app, "_overview_us", lambda: pytest.fail("Do not query a pending account"))
+    overview = json.loads(_call(app, headers, "/api/overview").body)
+    assert overview["accounts"] == []
+    rows = {row["id"]: row for row in overview["profile_accounts"]}
+    assert set(rows) == {first["id"], second["id"], draft["id"]}
+    for profile in (first, second, draft):
+        assert {key: rows[profile["id"]][key] for key in ("name", "default_name", "href")} == {
+            key: profile[key] for key in ("name", "default_name", "href")
+        }
+    assert rows[first["id"]]["totals"]["total_value"] == "1000"
+    assert rows[second["id"]]["totals"]["total_value"] == "2500"
+    assert rows[draft["id"]]["status"] == "unconfigured" and rows[draft["id"]]["totals"] is None
+    currency_totals = {row["currency"]: row for row in overview["currency_totals"]}
+    assert currency_totals["KRW"]["total_value"] == "3500"
+    assert currency_totals["KRW"]["expected_count"] == 2
+    assert overview["combined_total"] == {"KRW": "3500", "USD": None, "partial": True}
+    assert overview["summary"] == {"available_count": 2, "configured_count": 2, "error_count": 0, "unconfigured_count": 1}
+
+    # Daily history still keys base accounts by kind and records each scoped account separately.
+    local = app.overview()
+    assert local["accounts"] == [] and local["profile_accounts"] == []
+    first_app = app.account_dispatch._app(app.account_dispatch.store.get(first["id"]))
+    scoped = first_app.overview()
+    assert scoped["profile_accounts"] == []
+    assert next(row for row in scoped["accounts"] if row["kind"] == "domestic")["totals"]["total_value"] == "1000"
+
+    # A separately configured base account adds its own amount, not a duplicate profile row.
+    _configure_base_kind(primary_env, "domestic", "01")
+    overview = json.loads(_call(app, headers, "/api/overview").body)
+    assert [row["kind"] for row in overview["accounts"]] == ["domestic"]
+    assert next(row for row in overview["currency_totals"] if row["currency"] == "KRW")["total_value"] == "4500"
+
+    second_app = app.account_dispatch._app(app.account_dispatch.store.get(second["id"]))
+    def failed_balance(_):
+        raise requests.ConnectionError("SECRET-URL-WITH-ACCOUNT")
+    monkeypatch.setattr(second_app.account_provider, "snapshot", failed_balance)
+    overview = json.loads(_call(app, headers, "/api/overview").body)
+    failed = next(row for row in overview["profile_accounts"] if row["id"] == second["id"])
+    assert failed["status"] == "error" and failed["configured"] and failed["totals"] is None
+    assert overview["combined_total"] == {"KRW": "2000", "USD": None, "partial": True}
+    assert "SECRET-URL" not in json.dumps(overview)
+    shared_settings.path_for(second_app.targets_path).write_text("broken fixture settings")
+    overview = json.loads(_call(app, headers, "/api/overview").body)
+    failed = next(row for row in overview["profile_accounts"] if row["id"] == second["id"])
+    assert failed["status"] == "error" and failed["name"] == second["default_name"]
+    assert failed["href"] == second["href"]
+
+
+def test_home_can_take_exchange_rate_from_an_added_us_account(app_setup):
+    app, headers, primary_env, _ = app_setup
+    primary_env.write_text("")
+    app.account_dispatch.broker_factory_for = lambda provider: lambda settings: DemoBroker()
+    us = _account(app, headers, kind="us", name="해외 계좌")
+    scoped = {**headers, "x-rebalancer-token": _token(app, headers, us)}
+    assert _call(app, scoped, _scoped("/api/accounts/us/connect", us), _connection("12345678")).status == 200
+    overview = json.loads(_call(app, headers, "/api/overview").body)
+    assert overview["accounts"] == [] and len(overview["profile_accounts"]) == 1
+    assert overview["exchange_rate"]["krw_per_usd"] == "1400"
+    total = overview["profile_accounts"][0]["totals"]["total_value"]
+    assert overview["combined_total"]["USD"] == total
+    assert Decimal(overview["combined_total"]["KRW"]) == Decimal(total) * 1400
 
 
 def test_deleting_an_unconnected_profile_requires_its_own_token_and_leaves_other_data(app_setup):

@@ -9,6 +9,7 @@
   <meta name="account-scope-id" content="__ACCOUNT_SCOPE_ID__">
   <meta name="account-scope-kind" content="__ACCOUNT_SCOPE_KIND__">
   <meta name="account-scope-name" content="__ACCOUNT_SCOPE_NAME__">
+  <meta name="visible-base-accounts" content="__VISIBLE_BASE_ACCOUNTS__">
   <meta name="color-scheme" content="light">
   <title>Rebalance Kit · 자산 관리</title>
   <link rel="icon" href="data:,">
@@ -74,6 +75,8 @@
       </header>
       <div id="home-error" class="callout danger" role="alert" hidden></div>
       <div id="home-loading" class="loading" hidden><span class="spinner"></span><span>전체 계좌를 불러오는 중…</span></div>
+      <p id="home-empty-accounts" class="callout info" role="status" hidden>등록된 계좌가 없습니다. 계좌를 추가하고 연결해 주세요.</p>
+      <p id="home-account-setup" class="callout info" hidden>웹에서 계좌를 추가하려면 설치 안내의 비밀번호 로그인 설정을 완료하고 <code>rebalance ui --require-password</code>로 실행해 주세요.</p>
       <div id="home-data" class="workspace-view" hidden>
         <section class="card home-grand-total" aria-labelledby="home-grand-title">
           <div>
@@ -117,7 +120,7 @@
           <div id="home-accounts" class="home-accounts"></div>
         </section>
         <div id="home-notice" class="home-notice" role="status" hidden></div>
-        <p id="home-additional-note" class="home-footnote" hidden>홈 합계에는 기본 계좌의 자산이 포함됩니다. 추가 계좌의 자산은 각 계좌 화면에서 확인할 수 있습니다.</p>
+        <p id="home-additional-note" class="home-footnote" hidden>홈 합계는 기존 환경 설정 계좌의 자산 기준입니다. 웹에서 등록한 계좌의 잔고는 각 계좌 화면에서 확인할 수 있습니다.</p>
         <footer class="home-footnote">연결 전인 계좌와 조회하지 못한 자산은 합계에서 제외됩니다. 각 계좌의 상세 화면에서 조회 기준과 보유 종목을 확인할 수 있습니다.</footer>
       </div>
     </section>

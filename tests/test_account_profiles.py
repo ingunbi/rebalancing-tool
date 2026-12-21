@@ -54,7 +54,7 @@ def test_profile_store_requires_explicit_creation_and_keeps_settings_separate(tm
     one = store.create("us", "   별도 투자  ")
     two = store.create("us", "")
     assert one.id != two.id
-    assert one.default_name == "미국주식 2" and two.default_name == "미국주식 3"
+    assert one.default_name == "미국주식" and two.default_name == "미국주식 2"
     assert store.list() == [one, two]
     assert ProfileStore(store.root).get(two.id) == two
     assert legacy.read_text() == "targets: [{symbol: EXISTING, weight: 1}]\n"
@@ -120,7 +120,17 @@ def test_deleting_a_draft_keeps_remaining_default_names_unique(tmp_path):
     replacement = store.create("us", "")
     assert replacement.id != first.id
     assert replacement.default_name != kept.default_name
-    assert kept.default_name == "미국주식 3"
+    assert kept.default_name == "미국주식 2"
+
+
+def test_base_account_reserves_the_unsuffixed_type_name(tmp_path):
+    store = ProfileStore(tmp_path / ".accounts")
+    first = store.create("us", "", base_visible=True)
+    second = store.create("us", "", base_visible=True)
+    assert (first.default_name, second.default_name) == ("미국주식 2", "미국주식 3")
+    assert store.create("domestic", "").default_name == "국내주식"
+    assert store.create("us", "", base_visible=False).default_name == "미국주식"
+    assert store.get(first.id).default_name == first.default_name
 
 
 @pytest.mark.parametrize(("kind", "product"), [

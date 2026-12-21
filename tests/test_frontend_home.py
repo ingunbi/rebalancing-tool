@@ -110,7 +110,7 @@ function overview() {
     ], summary:{available_count:2, configured_count:2, error_count:0, unconfigured_count:3}};
 }
 
-async function app({hash = '', first = overview(), history = emptyHistory()} = {}) {
+async function app({hash = '', first = overview(), history = emptyHistory(), visibleBase = null, additional = []} = {}) {
   const elements = new Map();
   const html = fs.readFileSync('src/kis_rebalancer/static/index.html', 'utf8');
   const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]));
@@ -142,7 +142,10 @@ async function app({hash = '', first = overview(), history = emptyHistory()} = {
     const status = next.status ?? 200;
     return {ok:status < 400, status, json:async () => next.body};
   };
-  const location = {hash};
+  const location = {hash, replace(url) { this.replaced = url; }};
+  const window = {addEventListener(){}, scrollTo(){}};
+  if (visibleBase !== null) window.isBaseAccountVisible = kind => kind === 'home' || visibleBase.includes(kind);
+  if (additional.length) window.accountProfiles = {list: () => additional};
   const context = vm.createContext({
     Event: class Event {}, document:{dispatchEvent() {}, addEventListener() {}, hidden:false, body:new Element('body'),
       getElementById:id => ids.has(id) ? element(id) : null,
@@ -151,7 +154,7 @@ async function app({hash = '', first = overview(), history = emptyHistory()} = {
       querySelector:selector => selector.startsWith('meta') ? {content:'fake-token'} : element(selector),
       querySelectorAll:selector => selector === '.nav-link[data-view]' ? navLinks : [],
     },
-    Node:Element, location, window:{addEventListener(){}, scrollTo(){}},
+    Node:Element, location, window,
     fetch, setInterval:() => 0, setTimeout, clearTimeout, AbortController, console,
   });
   const source = fs.readFileSync('src/kis_rebalancer/static/app.js', 'utf8');
@@ -182,6 +185,89 @@ test('opening the site defaults to a read-only account overview', async () => {
   assert.equal(element('home-data').hidden, false);
   assert.equal(navLinks[0].getAttribute('aria-current'), 'page');
   assert.deepEqual(calls.map(({method,path}) => `${method} ${path}`), ['GET /api/overview']);
+});
+
+test('an empty account registry hides built-in slots and shows setup guidance', async () => {
+  const {subject,element,navLinks,location} = await app({visibleBase: []});
+  assert.equal(navLinks[0].hidden, false);
+  assert.ok(navLinks.slice(1).every(link => link.hidden));
+  assert.equal(element('home-data').hidden, true);
+  assert.equal(element('home-accounts').children.length, 0);
+  assert.equal(element('home-connections').children.length, 0);
+  assert.equal(element('home-empty-accounts').hidden, false);
+  assert.match(element('home-empty-accounts').textContent, /등록된 계좌가 없습니다/);
+  assert.equal(element('home-account-setup').hidden, false);
+  location.hash = '#us';
+  subject.setViewFromHash();
+  assert.equal(location.replaced, '/#home');
+});
+
+test('home counts registered profiles without exposing unused base accounts', async () => {
+  const id = '1'.repeat(32);
+  const additional = [{id, kind:'us', name:'장기 투자', defaultName:'미국주식 2', configured:false, href:`/?account=${id}#us`}];
+  const {element,navLinks} = await app({visibleBase:['domestic'], additional});
+  assert.equal(navLinks.find(link => link.dataset.view==='domestic').hidden, false);
+  assert.ok(navLinks.filter(link => !['home','domestic'].includes(link.dataset.view)).every(link=>link.hidden));
+  const cards = element('home-accounts').children;
+  assert.equal(cards.length, 2);
+  assert.equal(cards[0].getAttribute('data-kind'), 'domestic');
+  assert.equal(cards[1].getAttribute('data-account-id'), id);
+  assert.match(cards[1].textContent, /장기 투자/);
+  assert.doesNotMatch(cards[1].textContent, /추가 계좌/);
+  assert.match(element('home-coverage').textContent, /등록 계좌 2개/);
+  assert.match(element('home-notice').textContent, /장기 투자/);
+});
+
+test('a registered profile with a queried balance renders once and contributes to the home amount', async () => {
+  const id = '2'.repeat(32);
+  const data = overview();
+  const additional = [{id, kind:'domestic', name:'국내 투자', defaultName:'국내주식 2', configured:true, href:`/?account=${id}#domestic`},
+    {id:'3'.repeat(32),kind:'isa',name:'삭제된 계좌',configured:true}];
+  data.profile_accounts = [{...data.accounts[1], id, configured:true, status:'ok', holding_count:1,
+    totals:{holdings_value:'97000', cash:'3000', total_value:'100000', pnl:'2000', purchase_value:'95000'}}];
+  data.currency_totals = [
+    {currency:'USD',total_value:null},
+    {currency:'KRW',holdings_value:'97000', cash:'3000',total_value:'100000'},
+  ];
+  data.combined_total = {KRW:'100000', USD:null, partial:true};
+  const {element} = await app({first:data, visibleBase:[], additional});
+  const cards=element('home-accounts').children;
+  assert.equal(cards.length,1);
+  assert.match(cards[0].textContent,/국내 투자/);
+  assert.match(cards[0].textContent,/100,000원/);
+  assert.match(cards[0].textContent,/조회 완료/);
+  assert.equal(element('home-grand-value').textContent,'100,000원');
+  assert.match(element('home-grand-detail').textContent,/환산값 미확인/);
+  assert.match(element('home-grand-detail').textContent,/일부 금액 미확인/);
+  assert.match(element('home-coverage').textContent,/등록 계좌 1개/);
+  assert.equal(element('home-connections').children.length,1);
+});
+
+test('base visibility starts from template metadata and follows the navigation registry', async () => {
+  const source = fs.readFileSync('src/kis_rebalancer/static/account-profiles.js', 'utf8');
+  const metadata = async (initial, enabled, result = {}) => {
+    const values = {'account-profiles':String(enabled),'account-scope-id':'','account-scope-kind':''};
+    if (initial !== undefined) values['visible-base-accounts'] = initial;
+    const context = vm.createContext({URL, location:{href:'http://localhost/'}, document:{
+      querySelector: selector => {
+        const name = selector.match(/"([^"]+)"/)[1];
+        return Object.hasOwn(values,name) ? {content:values[name]} : null;
+      },
+    }, window:{fetch:async()=>({ok:true,json:async()=>({profiles:[],base_names:{},...result})})}});
+    vm.runInContext(source,context);
+    return context.window;
+  };
+  const fresh = await metadata('',false);
+  assert.ok(fresh.isBaseAccountVisible('home'));
+  assert.equal(fresh.isBaseAccountVisible('us'), false);
+  const legacy = await metadata(undefined,false);
+  assert.ok(legacy.isBaseAccountVisible('us'));
+  const configured = await metadata('us',true,{base_visible:['domestic'],base_unlinked:['us']});
+  assert.ok(configured.isBaseAccountVisible('us'));
+  await configured.accountProfiles.load();
+  assert.equal(configured.isBaseAccountVisible('us'), false);
+  assert.ok(configured.isBaseAccountVisible('domestic'));
+  assert.equal(configured.isBaseAccountVisible('isa'), false);
 });
 
 test('USD and KRW remain separate and a real zero balance is displayed', async () => {

@@ -58,7 +58,7 @@ python -m http.server --bind 127.0.0.1 --directory dist/pages 8000
 
 ### 실제 브라우저 테스트
 
-[Demo browser tests 워크플로](../.github/workflows/demo-browser.yml)는 `main`으로 푸시하거나 PR을 열면 공개 데모를 새로 빌드하고 Chromium에서 검사합니다. 목표 종목 추가·삭제, 금액의 천 단위 표시, 저장 후 새로고침 복원과 함께 연결 전 계좌 삭제 및 연결된 계좌의 해제를 확인합니다. 미체결 주문 바로가기의 재조회와 본문 이동 후 목록 유지도 확인합니다.
+[Demo browser tests 워크플로](../.github/workflows/demo-browser.yml)는 `main`으로 푸시하거나 PR을 열면 공개 데모를 빌드하고 실제 로컬 앱을 설치해 Chromium에서 검사합니다. 등록 계좌가 없는 최초 실행과 같은 유형의 여러 계좌 추가·복원, 목표 종목·비중 편집, 금액 표시, 비교 옵션 저장, 연결 전 계좌 삭제 및 연결 해제를 확인합니다. 미체결 주문 바로가기의 재조회와 본문 이동 후 목록 유지도 확인합니다.
 
 로컬에서 동일한 테스트를 실행하려면 저장소 루트에서 다음 명령을 실행합니다.
 
@@ -69,17 +69,18 @@ npm --prefix demo-site/e2e exec -- playwright install --only-shell chromium
 npm --prefix demo-site/e2e test
 ```
 
-테스트가 루프백에 임시 서버를 띄웁니다. Linux에서 Chromium 시스템 패키지가 필요한 경우 설치 명령에 `--with-deps`를 추가합니다. 실행에 실패하면 스크린샷과 추적 파일을 `demo-site/e2e/test-results/`에서 확인할 수 있으며 GitHub Actions에서도 실패한 실행에 첨부됩니다.
+테스트가 루프백에 데모와 별도의 임시 계좌 설정으로 로컬 서버를 띄웁니다. 로컬 앱은 앞서 설치한 환경의 Python 실행 파일을 사용합니다. 필요하면 `REBALANCE_TEST_PYTHON` 환경 변수로 실행 파일을 지정합니다. Linux에서 Chromium 시스템 패키지가 필요한 경우 설치 명령에 `--with-deps`를 추가합니다. 실행에 실패하면 스크린샷과 추적 파일을 `demo-site/e2e/test-results/`에서 확인할 수 있으며 GitHub Actions에서도 실패한 실행에 첨부됩니다.
 
 ## 직접 운영
 
 ### 내 컴퓨터에서 비밀번호 로그인
 
-저장소 루트에서 웹 비밀번호를 만든 뒤 로그인 보호를 켜고 서버를 실행합니다. `.web-auth.json`은 `targets.yaml`과 같은 디렉터리에 둡니다. 이미 웹 비밀번호를 설정했다면 서버 시작 명령만 실행합니다.
+저장소 루트에서 웹 비밀번호를 만든 뒤 로그인 보호를 켜고 서버를 실행합니다. `.web-auth.json`은 `targets.yaml`과 같은 디렉터리에 둡니다. 직접 등록한 계좌나 기존 `.env` 연결이 없는 신규 사용자는 로그인 후 홈의 **+ 계좌 추가**에서 시작합니다. 이미 웹 비밀번호를 설정했다면 서버 시작 명령만 실행합니다.
 
 **macOS·Linux**
 
 ```sh
+test -f targets.yaml || cp targets.example.yaml targets.yaml
 .venv/bin/python -c 'from getpass import getpass; from kis_rebalancer.web_auth import save_password; save_password(".web-auth.json", getpass("웹 비밀번호: "))'
 .venv/bin/rebalance --env-file .env --targets targets.yaml ui --port 8765 --require-password
 ```
@@ -87,6 +88,7 @@ npm --prefix demo-site/e2e test
 **Windows PowerShell**
 
 ```powershell
+if (!(Test-Path targets.yaml)) { Copy-Item targets.example.yaml targets.yaml }
 .\.venv\Scripts\python.exe -c "from getpass import getpass; from kis_rebalancer.web_auth import save_password; save_password('.web-auth.json', getpass('웹 비밀번호: '))"
 .\.venv\Scripts\rebalance.exe --env-file .env --targets targets.yaml ui --port 8765 --require-password
 ```

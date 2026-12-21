@@ -215,7 +215,7 @@ class ProfileStore:
                 raise ConfigError("계좌 연결 해제를 저장하지 못했습니다.") from exc
             return True
 
-    def create(self, kind: str, name: str) -> Profile:
+    def create(self, kind: str, name: str, *, base_visible: bool = False) -> Profile:
         if not isinstance(kind, str) or kind not in LABELS:
             raise ConfigError("계좌 유형을 확인해 주세요.")
         key = f"balance.account-name.v1.{kind}"
@@ -225,10 +225,12 @@ class ProfileStore:
                 self.root.mkdir(mode=0o700, exist_ok=True)
                 _private_directory(self.root)
                 used_names = {profile.default_name for profile in self.list() if profile.kind == kind}
-                ordinal = 2
-                while f"{LABELS[kind]} {ordinal}" in used_names:
-                    ordinal += 1
-                default_name = f"{LABELS[kind]} {ordinal}"
+                default_name = LABELS[kind]
+                if base_visible or default_name in used_names:
+                    ordinal = 2
+                    while f"{default_name} {ordinal}" in used_names:
+                        ordinal += 1
+                    default_name = f"{default_name} {ordinal}"
                 id = uuid.uuid4().hex
                 created_ns = time.time_ns()
                 directory = self.root / id
